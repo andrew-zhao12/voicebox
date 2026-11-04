@@ -7,6 +7,108 @@
 
 ## [Unreleased]
 
+**Voicebox as a speech service.** The voices and transcription models in the
+studio can now serve applications through an authenticated OpenAI-compatible API,
+live transcription sockets and incremental speech streams. LiveKit and Pipecat
+examples connect those pieces into voice agents, while saved pronunciation and
+recognition settings keep application vocabulary consistent between calls.
+
+Headless deployments gain model preloading, readiness and graceful shutdown,
+bounded inference queues, portable voice catalogs and speech monitoring. The
+API now requires keys: the desktop app manages its credential automatically,
+while scripts and integrations send a bearer key. Give each application a client
+key and keep admin credentials for operators.
+
+### Speech APIs and saved settings
+
+- **OpenAI-compatible audio endpoints.** Discover models and voices, synthesize
+  streamed speech, create application-owned voices and transcribe uploads through
+  `/v1`. Speech supports speed and chunk-size controls, compressed formats,
+  24 kHz PCM and band-limited 8 kHz mu-law for telephony. Transcription can return
+  segment or word timestamps, detailed JSON, SRT and VTT where the model supports
+  them.
+- **Incremental speech and live recognition.** Append text over
+  `/v1/audio/speech/stream`, flush ordered phrases and cancel outstanding replies.
+  Realtime transcription supports the OpenAI GA event shape, partial and final
+  transcripts, server VAD or manual commits, PCM and G.711 input.
+- **Saved vocabulary.** Store pronunciation dictionaries per client or voice,
+  and recognition prompts and hotwords per client. Request overrides can replace
+  or explicitly clear defaults. New settings screens edit and transfer these
+  values; voice bundles preserve pronunciation dictionaries.
+- **Application access controls.** Admin/client roles, key-management APIs and
+  CLI commands, browser media tokens, voice ownership and queue/byte/inference
+  quotas apply across entry points. A shared `websocket_events` budget counts
+  control and malformed messages before parsing: client keys default to
+  200 events/second with a 400-event burst across their speech sockets.
+
+### Recognition runtimes and voice agents
+
+- **Optional STT engines.** Add faster-whisper or Nemotron alongside PyTorch/MLX
+  Whisper. Nemotron uses native streaming state instead of repeating inference
+  over the whole utterance. Model discovery reports runtime availability and
+  capabilities; unsupported options are rejected explicitly. Separate runtime
+  environments, Docker build profiles and offline preflight checks keep optional
+  dependencies out of the default installation.
+- **LiveKit and Pipecat integrations.** Runnable agent examples, a Pipecat browser
+  client and room/WebRTC harnesses cover realtime or batch recognition and HTTP
+  or incremental WebSocket TTS. Streaming adapters preserve phrase order,
+  cancellation and per-turn settings without replaying failed speech.
+- **Portable voice catalogs.** Export/import bundles retain profile IDs, and a
+  voices CLI plus idempotent startup seeding provision the same catalog on another
+  server. Applications can create and manage their own cloned voices without
+  exposing another client's catalog.
+
+### Headless serving and operations
+
+- **Container and lifecycle support.** Python 3.12 images use locked dependencies
+  with CPU, CUDA and ROCm options. Readiness checks, model preloading, shutdown
+  delay/draining, retention cleanup and configurable data/model paths support
+  long-running servers; SQLite uses WAL mode and a busy timeout.
+- **Controlled concurrency.** Optional CPU/GPU lanes and per-engine concurrency
+  allow reviewed engines to overlap work. Seeded jobs remain exclusive, active
+  inference prevents model unload, and idle models can be unloaded automatically.
+- **Deployment recipes.** TLS and local fleet Compose setups accompany Kubernetes/
+  KEDA, Cloud Run, ECS and Azure Container Apps examples and operator walkthroughs.
+  Queues, quotas and application state remain per process; these recipes do not
+  introduce a shared distributed database or job queue.
+- **Speech observability.** Request, session, flush and job IDs connect structured
+  logs without logging speech payloads. Prometheus metrics cover queueing, first
+  audio, flush delivery outcomes, socket closes, backpressure and rate limits.
+  A Grafana/Prometheus overlay provisions a dashboard and tested alert rules;
+  notification destinations are configured separately by the operator.
+
+### Measurement and reliability tooling
+
+- **Speech benchmarks.** Measure WER/CER, latency, first audio, real-time factor,
+  throughput, concurrency and cancellation. Reports retain workload and runtime
+  metadata; regression comparisons require compatible inputs and explicit
+  thresholds rather than treating different hardware or corpora as equivalent.
+- **Reproducible human-speech fixtures.** Optional Mini LibriSpeech preparation
+  pins source checksums and preserves attribution, speaker IDs and transformation
+  provenance. Clean, telephone-bandwidth and synthetic-noise variants get separate
+  manifests. These small English read-speech fixtures are regression inputs, not
+  a production-accuracy or multilingual benchmark.
+- **Conversation harnesses.** LiveKit and Pipecat runners exercise repeated and
+  simultaneous callers, interruptions, reconnects and managed server restarts,
+  retaining recordings and checking resource cleanup. Capacity results still
+  depend on the selected models, hardware and deployment.
+
+### Desktop and language updates
+
+- **More interface languages.** Added Spanish, Brazilian Portuguese, French,
+  Italian and Korean translations
+  ([#798](https://github.com/jamiepine/voicebox/pull/798),
+  [#810](https://github.com/jamiepine/voicebox/pull/810),
+  [#802](https://github.com/jamiepine/voicebox/pull/802),
+  [#904](https://github.com/jamiepine/voicebox/pull/904),
+  [#814](https://github.com/jamiepine/voicebox/pull/814)).
+- **Browser account connection.** Settings can start a browser authorization
+  flow for Voicebox Cloud and show or disconnect the linked account
+  ([#812](https://github.com/jamiepine/voicebox/pull/812)).
+- **Windows AMD support.** Added a native ROCm backend download/selection flow,
+  AMD detection and persisted backend preferences
+  ([#538](https://github.com/jamiepine/voicebox/pull/538)).
+
 ### Linux
 
 - **ROCm setup works on Linux AMD systems.** Docker ROCm builds now keep PyTorch
@@ -15,6 +117,35 @@
   Ubuntu render/video group IDs; the container joins the groups that own the GPU
   device nodes at startup. Native Linux setup now picks ROCm wheels for AMD GPUs
   and CUDA wheels for NVIDIA GPUs before installing backend dependencies.
+
+### Reliability fixes
+
+- **Cancellation releases resources correctly.** Jobs cancelled before their
+  first execution no longer leak queue capacity. Running model work retains its
+  inference slot until it finishes, including when a client disconnects. Failed
+  HTTP streams end as incomplete transfers instead of successful truncated audio.
+- **Quiet microphones and delayed transcripts.** Manual STT skips automatic
+  inference on exact digital silence, Pipecat resampling preserves that silence,
+  and turn completion waits for pending transcript fragments. This avoids phantom
+  interruptions and dropped words while preserving quiet nonzero audio and
+  explicit commits.
+- **LiveKit interruption playback.** The example disables false-interruption
+  resumption so delayed local transcripts cannot briefly restart the old answer.
+  Accidental VAD interruptions therefore require the caller to ask it to continue.
+  The test recorder follows SDK playback completion across synthesis gaps and
+  preserves partial audio timing evidence when a caller is stopped.
+- **Audio and model compatibility.** Uploaded recordings are normalized before
+  transcription; MLX Whisper preserves its end-of-text token and handles invalid
+  segment scores. Runaway MLX Qwen chunks retry, TADA prompt encoding uses inference
+  mode, and Python 3.13 voice-sample validation handles the removed `audioop` module
+  ([#957](https://github.com/jamiepine/voicebox/pull/957),
+  [#964](https://github.com/jamiepine/voicebox/pull/964),
+  [#955](https://github.com/jamiepine/voicebox/pull/955),
+  [#853](https://github.com/jamiepine/voicebox/pull/853)).
+- **Desktop capture and output.** Fixed pasting into Electron apps on macOS,
+  Linux monitor-device selection and dictation-pill startup crashes. Exports use
+  generation IDs to avoid filename collisions, and audio requests for failed
+  generations return `404` instead of an internal server error.
 
 ## [0.5.0] - 2026-04-22
 

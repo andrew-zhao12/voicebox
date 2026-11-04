@@ -196,3 +196,45 @@ pauses. Realtime pipelines must pair the adapter with
 README: the turn stays open until every local commit finishes, preserving late
 words without a fixed extra delay. These functional measurements use each
 harness's audio/VAD timing conventions; they are not a cross-framework benchmark.
+
+### Simultaneous CPU calls, 2026-11-04
+
+The two-caller command above passed against `voicebox:concurrency-20261104`
+(Linux ARM64 CPU, Kokoro and PyTorch Whisper Base; LiveKit 1.8.10 and Pipecat
+1.15.0 clients on macOS). Two turns per caller and two rounds produced eight
+successful calls, sixteen interruption cycles and thirty-two caller utterances.
+Every checked greeting and follow-up transcript had WER 0; LiveKit's recorded
+user-turn transcripts also had WER 0.
+
+| Pass | Callers passed | Overlapping caller PCM | Max initial reply | Max follow-up reply | Max interruption stop |
+|---|---|---|---|---|---|
+| LiveKit 1 | 2/2 | 2.269 s | 6.950 s | 3.616 s | 0.720 s |
+| Pipecat 1 | 2/2 | 2.301 s | 4.855 s | 3.291 s | 0.900 s |
+| LiveKit 2, after restart | 2/2 | 2.053 s | 6.532 s | 4.704 s | 0.712 s |
+| Pipecat 2, after restart | 2/2 | 2.372 s | 4.796 s | 3.353 s | 0.879 s |
+
+Each row contains four samples for each latency measure. All four groups returned
+their queue, realtime session, WebSocket and pending-flush gauges to zero. Each
+Pipecat pass recorded six accepted speech connections and four server idle
+closures. The calls produced no queue refusals, quota refusals or reported
+transport failures. The separate zero-admission probe returned HTTP 429 with
+`Retry-After: 5` in 3 ms and left all gauges at zero. These small synthetic samples
+establish functional overlap and recovery, not production capacity or an SLO.
+
+An earlier two-caller trial exposed the LiveKit edge case described above. Its
+worker state changes and installed SDK code showed the default false-interruption
+timer resuming the old answer just before a delayed final transcript arrived. The
+recorder then treated that 50 ms fragment and two seconds of quiet as the entire
+follow-up, before the actual reply began about three seconds later. That trial
+failed the unchanged WER assertion and stopped the other caller. Its artifacts
+remain at `/tmp/voicebox-concurrency-20261104.N3o8HS/run`.
+
+The corrected run recorded no false-interruption resumptions or stray audible
+frames between the caller's barge-in ending and the actual follow-up. It exited
+0 and removed its owned backend, LiveKit containers and temporary credential
+file. Unrelated containers and the host server were preserved. Reports, atomic
+audio timelines, WAV recordings and logs are retained at
+`/tmp/voicebox-concurrency-20261104.4VTzCy/run`, with the runner log in its parent
+directory. The final server-free SDK suites passed 104 LiveKit tests and 61
+Pipecat tests, including synchronization, failed-cohort cleanup, interrupted
+timeline preservation and delayed-playback recording regressions.

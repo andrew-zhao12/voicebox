@@ -96,3 +96,5 @@ emulates a GPU. They may become useful for the deferred shared-state phase
 
 - [Speech accuracy and capacity benchmarks](08-speech-benchmarks.md): real-audio WER/CER, latency, concurrency, cancellation and optional GPU metrics.
 - [Speech validation record](09-speech-validation.md): local model, protocol, and human-audio checks with their limits.
+- [Conversation reliability](10-speech-reliability.md): repeated and simultaneous calls, interruption, reconnects, server restart, and cleanup evidence.
+- [Speech monitoring](../../deploy/monitoring/README.md): provisioned Prometheus/Grafana dashboard, alert rules, and configuration checks.

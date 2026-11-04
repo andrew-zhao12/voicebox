@@ -67,8 +67,16 @@ so retain generated hashes and compare only identical prepared fixtures.
 The default selection was prepared twice on 2026-11-04 using the repository's CPU
 container and produced identical checksums: 12 clips from speaker IDs 84, 174, 251,
 777, 1272 and 1462, totaling 86.4 seconds in each condition. All 36 WAVs total about
-6.9 MB and pass the benchmark's WAV/hash validation. This verifies fixture
-preparation; it is not a model-accuracy result.
+6.9 MB and pass the benchmark's WAV/hash validation.
+
+The three manifests also completed paired Whisper Base CPU benchmarks on that
+date: 72 measured requests and six warmups succeeded. The paired runs used the
+same image/model and produced identical transcripts within each condition. WER
+was 6.19% clean, 7.52% derived phone and 12.39% derived white noise. Each pair passed
+the unchanged example quality-only and full comparison gates. This checks a small
+fixture and comparison workflow; it does not establish broader accuracy or a
+latency SLO. [Walkthrough 08](../../docs/walkthroughs/08-speech-benchmarks.md#9-recorded-human-fixture-validation)
+records the runtime, measured timings and limitations.
 
 ## Regression gates
 

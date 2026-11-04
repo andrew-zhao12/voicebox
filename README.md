@@ -400,6 +400,8 @@ The worker also supports `VOICEBOX_TTS_TRANSPORT=websocket` for incremental text
 
 Set `VOICEBOX_TTS_TRANSPORT=websocket` to synthesize phrases as LLM tokens arrive, with cancellation tied to Pipecat's audio contexts. Both HTTP and WebSocket adapters support pronunciation dictionaries and speech tuning.
 
+The [conversation reliability runner](docs/walkthroughs/10-speech-reliability.md) exercises both integrations with repeated or simultaneous callers, interruptions and server restarts. [Benchmark gates and human-speech fixtures](examples/speech-benchmarks/README.md) support repeatable quality/latency comparisons. The optional [Prometheus/Grafana overlay](deploy/monitoring/README.md) provides a speech dashboard and alert rules.
+
 ---
 
 ## Tech Stack

@@ -305,3 +305,42 @@ These checks detect configured regressions, not statistical significance. Repeat
 runs on a dedicated replica to estimate variability before choosing tight ratios.
 Cancellation and sampled GPU metrics remain separate diagnostics and are not
 silently treated as regression-gate evidence.
+
+## 9. Recorded human-fixture validation
+
+On 2026-11-04, the default public fixture was tested with Whisper Base using an
+isolated Linux ARM64 CPU container on an Apple M5 Pro host: two CPUs, 3 GiB memory,
+one worker, and `OMP_NUM_THREADS=2` / `MKL_NUM_THREADS=2`. The image was
+`voicebox:concurrency-20261104` (`sha256:c925e9da94c9eda12c39b251edf260b34ce077f26385cede3bc0adaa81a75edc`).
+The cached `openai/whisper-base` revision was
+`e37978b90ca9030d5170a5c07aadb050351a65bb`, with float32 configuration,
+PyTorch `2.14.0+cpu` and Transformers `4.57.3`. Runtime packages, model-file hashes,
+hardware/replica/network settings and effective API limits were recorded. Saved
+pronunciation/STT settings were verified empty before and after the run.
+
+Each condition contained the same 12 underlying English utterances from six
+speakers: 86.4 seconds and 226 normalized reference words. Baseline and candidate
+were sequential runs of the **same image and model**, with concurrency 1, repeats
+1 and one warmup per run. All 72 measured requests and six warmups succeeded.
+Paired transcripts and quality scores were identical.
+
+| Condition | WER, both runs | CER, both runs | Request p95, baseline → candidate | Quality-only / full gates |
+|---|---:|---:|---:|---|
+| Clean | 6.19% (14/226) | 1.98% (24/1215) | 1.105 → 1.138 s | Pass / pass |
+| Derived phone | 7.52% (17/226) | 2.39% (29/1215) | 1.143 → 1.135 s | Pass / pass |
+| Derived white noise | 12.39% (28/226) | 4.77% (58/1215) | 1.103 → 1.097 s | Pass / pass |
+
+The unchanged `thresholds.example.json` passed for all three pairs in both modes.
+A deliberate comparison between the clean and phone reports returned status 2,
+`incompatible corpus`, even in quality-only mode. Reports, JSON/text comparisons,
+runtime evidence and backend logs remain local in the artifact directory named
+`voicebox-human-benchmark-20261104-0mobxfdh`; audio/reports were not added to Git.
+The owned container and temporary credentials were removed after validation.
+
+This establishes fixture preparation, repeatability and comparison behavior for
+this small English read-speech selection. The derived conditions add no speakers
+or independent utterances. The shared Docker Desktop host was otherwise
+uncontrolled, and p95 over 12 requests is the maximum observation. These timings
+are diagnostics, not a production latency/capacity SLO or evidence of an
+application improvement. GPU, multilingual, conversational and real channel/noise
+coverage still require appropriate fixtures and target-hardware runs.
