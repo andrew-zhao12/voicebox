@@ -235,8 +235,8 @@ and a representative multi-call workload on the target hardware.
 ```sh
 backend/venv/bin/python -m pytest backend/tests/test_speech_benchmark.py \
   backend/tests/test_speech_benchmark_compare.py backend/tests/test_speech_fixtures.py -q
-backend/venv/bin/ruff check --config backend/pyproject.toml \
-  scripts/speech_benchmark.py scripts/speech_benchmark_compare.py \
+backend/venv/bin/ruff check \
+  scripts/speech_benchmark.py scripts/speech_benchmark_compare.py scripts/speech_benchmark_metrics.py \
   scripts/prepare_speech_fixtures.py backend/tests/test_speech_benchmark*.py \
   backend/tests/test_speech_fixtures.py
 ```
@@ -286,7 +286,10 @@ Timing/capacity gates additionally require equal measurement metadata and client
 Python/platform/httpx identity. Absolute local audio paths and server URLs may
 change. Missing/duplicate observations or groups, failed/missing warmups, absent
 required metrics, nonfinite numbers and summaries inconsistent with their
-request rows are invalid. A group with no successes cannot supply usable timing
+request rows are invalid. STT error counts and rates are recomputed from each
+returned transcript and its manifest reference; duration must match the fixture.
+Declared repeat/warmup counts must match the report arrays before coverage expands.
+A group with no successes cannot supply usable timing
 or accuracy evidence and is invalid. Failed measured requests are counted in the
 error gates; accuracy and latency describe successes only. Keep error thresholds
 at zero when using accuracy gates to avoid comparing different successful subsets.

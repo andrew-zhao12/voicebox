@@ -77,7 +77,8 @@ actual model/preset/profile revisions, runtime/precision and effective speech
 defaults. Replace its `null` placeholders with descriptive strings; the untouched
 template is deliberately invalid. Remove unused model/runtime/voice entries.
 Timing/capacity comparisons also require hardware, replica settings,
-network path and effective API limits. These fields are operator declarations;
+network path and effective API limits as nonblank descriptions or nonempty objects.
+These fields are operator declarations;
 the benchmark does not inspect hidden server configuration. Empty speech settings
 mean an explicitly verified absence of defaults, not an unknown configuration.
 Never put credentials in these files or reports. Put the candidate application

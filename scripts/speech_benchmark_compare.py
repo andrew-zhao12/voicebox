@@ -9,6 +9,11 @@ import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 
+if __package__:
+    from .speech_benchmark_metrics import accuracy, normalized
+else:
+    from speech_benchmark_metrics import accuracy, normalized
+
 GROUP_FIELDS = ("kind", "model", "source", "voice", "concurrency")
 QUALITY_LIMITS = ("wer_max", "wer_increase_max", "cer_max", "cer_increase_max")
 ERROR_LIMITS = ("error_rate_max", "error_rate_increase_max")
@@ -74,8 +79,8 @@ def _object(value, label):
 
 def _same(actual, expected, label):
     if isinstance(expected, (float, int)) and not isinstance(expected, bool):
-        _number(actual, label)
-        equal = math.isclose(actual, expected, rel_tol=1e-9, abs_tol=1e-12)
+        _number(actual, label, integer=isinstance(expected, int))
+        equal = actual == expected if isinstance(expected, int) else math.isclose(actual, expected, rel_tol=1e-9)
     else:
         equal = actual == expected
     if not equal:
@@ -103,8 +108,12 @@ def validate_metadata(value, *, quality_only=False):
     if not quality_only:
         measurement = _object(value.get("measurement"), "comparison_metadata.measurement")
         for name in ("hardware", "replica", "network", "limits"):
-            if not measurement.get(name):
-                raise ValueError(f"measurement.{name} must explicitly describe the test environment")
+            description = measurement.get(name)
+            if not (
+                (isinstance(description, str) and description.strip())
+                or (isinstance(description, dict) and description)
+            ):
+                raise ValueError(f"measurement.{name} must be nonblank text or a nonempty descriptive object")
     # Also reject nonfinite values when this helper receives a Python object directly.
     json.dumps(value, allow_nan=False)
     return value
@@ -129,6 +138,8 @@ def _manifest(value):
                 raise ValueError(f"duplicate {kind} case id: {case_id}")
             ids.add(case_id)
             _text(case.get("text"), "case.text")
+            if not normalized(case["text"]):
+                raise ValueError("case.text must contain words or numbers")
             if case.get("source") not in {"real", "synthetic"}:
                 raise ValueError("case.source must be real or synthetic")
             if kind == "audio":
@@ -173,6 +184,18 @@ def validate_report(report, *, quality_only=False):
     for name in ("python", "platform", "httpx"):
         _text(client.get(name), f"client.{name}")
 
+    rows = report.get("requests")
+    summaries = report.get("summaries")
+    warmups = report.get("warmups")
+    if not isinstance(rows, list) or not rows or not isinstance(summaries, list) or not isinstance(warmups, list):
+        raise ValueError("report needs requests, summaries and warmups arrays")
+    expected_count = (
+        len(settings["concurrency"])
+        * (len(settings["stt_models"]) * len(manifest["audio"]) + len(manifest["tts"]))
+        * settings["repeats"]
+    )
+    if len(rows) != expected_count:
+        raise ValueError("incomplete or duplicate request coverage")
     expected = {}
     for concurrency in settings["concurrency"]:
         for model in settings["stt_models"]:
@@ -189,11 +212,6 @@ def validate_report(report, *, quality_only=False):
     voices = {key[3] for key in expected if key[0] == "tts"}
     if not voices <= metadata["inference"]["voices"].keys():
         raise ValueError("inference.voices must identify every measured preset/profile revision")
-    rows = report.get("requests")
-    summaries = report.get("summaries")
-    warmups = report.get("warmups")
-    if not isinstance(rows, list) or not rows or not isinstance(summaries, list) or not isinstance(warmups, list):
-        raise ValueError("report needs requests, summaries and warmups arrays")
     for row in warmups:
         _object(row, "warmup request")
         if row.get("ok") is True:
@@ -202,6 +220,8 @@ def validate_report(report, *, quality_only=False):
     if any(row.get("ok") is not True for row in warmups):
         raise ValueError("failed warmups cannot form a comparable report")
     warmup_groups = {key[:4]: cases for key, cases in expected.items()}
+    if len(warmups) != len(warmup_groups) * settings["warmup"]:
+        raise ValueError("incomplete or duplicate warmup coverage")
     warmup_expected = Counter(
         (*key, cases[index % len(cases)]["id"], index)
         for key, cases in warmup_groups.items()
@@ -212,6 +232,7 @@ def validate_report(report, *, quality_only=False):
     )
     if warmup_actual != warmup_expected:
         raise ValueError("incomplete or duplicate warmup coverage")
+    audio_cases = {case["id"]: case for case in manifest["audio"]}
     grouped = defaultdict(list)
     for row in rows:
         _object(row, "request")
@@ -226,19 +247,21 @@ def validate_report(report, *, quality_only=False):
         if row["ok"]:
             _same(status, 200, "successful status")
             duration = _number(row.get("audio_s"), "audio_s", positive=True)
+            _number(row.get("rtf"), "rtf", positive=True)
             _same(row.get("rtf"), row["latency_s"] / duration, "rtf")
             if key[0] == "tts":
                 _number(row.get("first_audio_s"), "first_audio_s", positive=True)
                 if row["first_audio_s"] > row["latency_s"]:
                     raise ValueError("first audio occurs after response completion")
             else:
-                for rate, errors, size in (
-                    ("wer", "word_errors", "reference_words"),
-                    ("cer", "char_errors", "reference_chars"),
-                ):
-                    count = _number(row.get(size), size, positive=True, integer=True)
-                    error_count = _number(row.get(errors), errors, integer=True)
-                    _same(row.get(rate), error_count / count, rate)
+                case = audio_cases.get(row.get("case_id"))
+                if case is None or case["source"] != key[2]:
+                    raise ValueError("unknown STT case or source")
+                if not isinstance(row.get("transcript"), str):
+                    raise ValueError("successful STT request needs its transcript")
+                _same(duration, float(case["audio_s"]), "STT audio_s")
+                for field, value in accuracy(case["text"], row["transcript"]).items():
+                    _same(row.get(field), value, f"transcript {field}")
         grouped[key].append(row)
     indexed = {}
     for summary in summaries:
@@ -247,6 +270,8 @@ def validate_report(report, *, quality_only=False):
         if key in indexed or key not in expected:
             raise ValueError("duplicate or unexpected summary group")
         group = grouped[key]
+        if len(group) != len(expected[key]) * settings["repeats"]:
+            raise ValueError("incomplete or duplicate request coverage")
         coverage = Counter((row.get("case_id"), row["repetition"]) for row in group)
         wanted = Counter((case["id"], repeat) for case in expected[key] for repeat in range(settings["repeats"]))
         if coverage != wanted:
@@ -257,12 +282,15 @@ def validate_report(report, *, quality_only=False):
         for field, value in (("requests", len(group)), ("successes", len(good)), ("errors", len(group) - len(good))):
             _same(summary.get(field), value, field)
         wall = _number(summary.get("wall_s"), "wall_s", positive=True)
+        for metric in CAPACITY_METRICS:
+            _number(summary.get(metric), metric, positive=True)
         _same(summary.get("successful_requests_per_s"), len(good) / wall, "successful_requests_per_s")
         _same(summary.get("audio_per_wall_x"), sum(row["audio_s"] for row in good) / wall, "audio_per_wall_x")
         for metric in LATENCY_METRICS:
             field = metric.removesuffix("_p95")
             if field == "first_audio_s" and key[0] == "stt":
                 continue
+            _number(summary.get(metric), metric, positive=True)
             values = sorted(row[field] for row in good)
             _same(summary.get(metric), values[math.ceil(len(values) * 0.95) - 1], metric)
         if key[0] == "stt":

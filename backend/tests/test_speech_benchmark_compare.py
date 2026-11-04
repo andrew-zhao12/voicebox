@@ -110,7 +110,7 @@ def test_quality_latency_and_errors_have_explicit_failures(report, thresholds, r
     candidate = copy.deepcopy(report)
     row = candidate["requests"][0 if regression in {"wer", "errors"} else -1]
     if regression == "wer":
-        row.update(**benchmark.accuracy("The quick fox.", "The slow fox."))
+        row.update(transcript="The slow fox.", **benchmark.accuracy("The quick fox.", "The slow fox."))
     elif regression == "latency":
         row["latency_s"] = row["rtf"] = 1.5
     elif regression == "first_audio":
@@ -158,6 +158,20 @@ def test_hardware_requires_explicit_quality_only_mode(report, thresholds):
     candidate["comparison_metadata"]["inference"]["runtime"] = {"stt": "other precision"}
     with pytest.raises(ValueError, match="inference"):
         comparison.compare(report, candidate, thresholds, quality_only=True)
+
+
+@pytest.mark.parametrize("field", ["hardware", "replica", "network", "limits"])
+@pytest.mark.parametrize("value", [None, True, False, 1, [], ["unspecified"], {}, " \t"])
+def test_timing_metadata_requires_descriptions(report, thresholds, field, value):
+    report["comparison_metadata"]["measurement"][field] = value
+    with pytest.raises(ValueError, match=f"measurement.{field}"):
+        comparison.compare(report, report, thresholds)
+    assert comparison.compare(report, report, thresholds, quality_only=True)["pass"]
+
+
+def test_timing_metadata_accepts_structured_descriptions(report, thresholds):
+    report["comparison_metadata"]["measurement"]["hardware"] = {"cpu": "same CPU", "gpu": False}
+    assert comparison.compare(report, report, thresholds)["pass"]
 
 
 @pytest.mark.parametrize(
@@ -262,3 +276,76 @@ def test_finite_inputs_cannot_produce_nonfinite_ratio_evidence(report, threshold
             summary["successful_requests_per_s"] = summary["successes"] / wall
     with pytest.raises(ValueError, match=r"computed .*nonfinite"):
         comparison.compare(report, candidate, thresholds)
+
+
+@pytest.mark.parametrize("transcript", ["Entirely wrong answer", "", None])
+def test_stale_accuracy_cannot_hide_changed_or_missing_transcript(report, thresholds, transcript):
+    candidate = copy.deepcopy(report)
+    for row in candidate["requests"]:
+        if row["kind"] == "stt":
+            if transcript is None:
+                row.pop("transcript")
+            else:
+                row["transcript"] = transcript
+    with pytest.raises(ValueError, match="transcript"):
+        comparison.compare(report, candidate, thresholds)
+
+
+def test_empty_transcript_is_valid_evidence_when_errors_match(report, thresholds):
+    candidate = copy.deepcopy(report)
+    for row in candidate["requests"]:
+        if row["kind"] == "stt":
+            row.update(transcript="", **benchmark.accuracy("The quick fox.", ""))
+    rebuild(candidate)
+    result = comparison.compare(report, candidate, thresholds)
+    assert not result["pass"]
+    assert next(check for check in result["checks"] if check["metric"] == "wer")["candidate"] == 1
+
+
+@pytest.mark.parametrize("field", ["reference_words", "reference_chars", "audio_s"])
+def test_stt_reference_counts_and_duration_come_from_manifest(report, thresholds, field):
+    candidate = copy.deepcopy(report)
+    for row in candidate["requests"]:
+        if row["kind"] == "stt":
+            row[field] *= 2
+            row["rtf"] = row["latency_s"] / row["audio_s"]
+    rebuild(candidate)
+    with pytest.raises(ValueError, match=r"transcript|STT audio_s"):
+        comparison.compare(report, candidate, thresholds)
+
+
+@pytest.mark.parametrize("field", ["repeats", "warmup"])
+def test_impossible_workload_is_rejected_before_expanding_coverage(report, thresholds, monkeypatch, field):
+    report["settings"][field] = 10**100
+
+    def unexpected_expansion(*args, **kwargs):
+        pytest.fail("coverage expansion occurred before declared counts were checked")
+
+    monkeypatch.setattr(comparison, "Counter", unexpected_expansion)
+    with pytest.raises(ValueError, match="coverage"):
+        comparison.compare(report, report, thresholds)
+
+
+@pytest.mark.parametrize("metric", ["latency_s_p95", "rtf_p95", "successful_requests_per_s", "audio_per_wall_x"])
+def test_zero_denominator_with_tiny_observations_returns_invalid_status(tmp_path, report, thresholds, metric, capsys):
+    for row in report["requests"]:
+        row["latency_s"] = row["rtf"] = 1e-13
+        if row["kind"] == "tts":
+            row["first_audio_s"] = 1e-14
+    rebuild(report)
+    for summary in report["summaries"]:
+        summary[metric] = 0
+    baseline, candidate, policy = (tmp_path / name for name in ("baseline", "candidate", "policy"))
+    for path, data in ((baseline, report), (candidate, report), (policy, thresholds)):
+        path.write_text(json.dumps(data))
+    assert comparison.main([str(baseline), str(candidate), "--thresholds", str(policy)]) == 2
+    assert "INVALID" in capsys.readouterr().out
+
+
+def test_consistent_tiny_positive_metrics_remain_valid(report, thresholds):
+    for row in report["requests"]:
+        row["latency_s"] = row["rtf"] = 1e-13
+        if row["kind"] == "tts":
+            row["first_audio_s"] = 1e-14
+    rebuild(report)
+    assert comparison.compare(report, report, thresholds)["pass"]
