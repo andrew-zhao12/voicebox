@@ -1,0 +1,78 @@
+# Starting thresholds for a warm speech service; tune against measured workloads.
+groups:
+  - name: voicebox
+    rules:
+      - alert: VoiceboxTargetDown
+        expr: up{job="voicebox"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Voicebox metrics target is unreachable"
+          description: "Check {{ $labels.instance }}, its metrics port and scrape configuration. This is scrape availability, not model readiness."
+
+      - alert: VoiceboxQueueWaitHigh
+        expr: |
+          histogram_quantile(0.95, sum by (job, instance, le) (rate(voicebox_queue_wait_seconds_bucket{job="voicebox"}[5m]))) > 2
+          and on (job, instance) sum by (job, instance) (increase(voicebox_queue_wait_seconds_count{job="voicebox"}[5m])) >= 20
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Voicebox queue wait is elevated"
+          description: "The p95 wait on {{ $labels.instance }} exceeds 2 seconds with at least 20 jobs in five minutes. Check load, worker capacity and preload state."
+
+      - alert: VoiceboxSpeechFirstAudioSlow
+        expr: |
+          histogram_quantile(0.95, sum by (job, instance, le) (rate(voicebox_speech_first_audio_seconds_bucket{job="voicebox"}[5m]))) > 2
+          and on (job, instance) sum by (job, instance) (increase(voicebox_speech_first_audio_seconds_count{job="voicebox"}[5m])) >= 20
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Voicebox speech first audio is slow"
+          description: "The p95 flush-to-first-audio time on {{ $labels.instance }} exceeds 2 seconds with at least 20 observations in five minutes. It includes queueing and output backpressure."
+
+      - alert: VoiceboxHTTPServerErrors
+        expr: |
+          sum by (job, instance) (rate(voicebox_http_requests_total{job="voicebox",status=~"5..",route!~"/health.*|/metrics"}[5m]))
+          / sum by (job, instance) (rate(voicebox_http_requests_total{job="voicebox",route!~"/health.*|/metrics"}[5m])) > 0.05
+          and on (job, instance) sum by (job, instance) (increase(voicebox_http_requests_total{job="voicebox",route!~"/health.*|/metrics"}[5m])) >= 20
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Voicebox HTTP server errors are elevated"
+          description: "More than 5 percent of application HTTP requests on {{ $labels.instance }} return 5xx. Inspect request IDs and model/queue errors; health probes and metric scrapes are excluded."
+
+      - alert: VoiceboxSpeechDeliveryFailures
+        expr: |
+          sum by (job, instance) (rate(voicebox_speech_flushes_total{job="voicebox",status=~"failed|abandoned"}[5m]))
+          / sum by (job, instance) (rate(voicebox_speech_flushes_total{job="voicebox",status=~"completed|cancelled|failed|abandoned"}[5m])) > 0.05
+          and on (job, instance) sum by (job, instance) (increase(voicebox_speech_flushes_total{job="voicebox",status=~"completed|cancelled|failed|abandoned"}[5m])) >= 20
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Voicebox speech delivery failures are elevated"
+          description: "More than 5 percent of terminal flushes on {{ $labels.instance }} failed or were abandoned. Cancelled flushes are not failures; abandonment can include ordinary client hangups."
+
+      - alert: VoiceboxSpeechSendTimeouts
+        expr: increase(voicebox_speech_send_timeouts_total{job="voicebox"}[5m]) > 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Voicebox speech writes are timing out"
+          description: "{{ $labels.instance }} could not hand audio to a client within the send deadline. Check client readers, networking and output backpressure."
+
+      - alert: VoiceboxOrphanedSpeechFlushes
+        expr: |
+          voicebox_speech_pending_flushes{job="voicebox"} > 0
+          and on (job, instance) sum by (job, instance) (voicebox_websocket_sessions{job="voicebox",kind="speech"}) == 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Voicebox speech cleanup is taking too long"
+          description: "{{ $labels.instance }} has pending flushes but no open speech socket for two minutes. Inspect cancellation and in-flight inference cleanup; do not restart a busy service blindly."

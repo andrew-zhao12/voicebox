@@ -17,6 +17,10 @@ two replicas behind Caddy with the same inputs, checked by
 Run, ECS and Kubernetes, with the expected output of every command, are in
 [`docs/walkthroughs/`](../docs/walkthroughs/README.md).
 
+[`monitoring/`](monitoring/) provides a Grafana speech dashboard, Prometheus
+alerts and a Compose overlay. It also documents using the same dashboard and
+rules with an existing fleet monitoring installation.
+
 ## What every replica needs
 
 1. **Voices**: a directory of `.voicebox.zip` bundles

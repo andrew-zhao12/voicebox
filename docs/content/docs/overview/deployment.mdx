@@ -76,6 +76,11 @@ Generated audio and captures stay forever by default. With `VOICEBOX_RETENTION_D
 
 ## 7. Observability
 
+The repository's `docker-compose.monitoring.yml` overlay adds a provisioned
+Grafana dashboard and tested Prometheus alert rules. See `deploy/monitoring/README.md`
+for setup, fleet targets, threshold tuning and notification integration. The
+exporter stays on the private Compose network; monitoring UIs bind to loopback.
+
 - **Request ids.** Every response carries `X-Request-Id` (echoed when the client sends a well-formed one). A `500` returns the same value as `error_id`, so an id reported by an application finds the traceback in the server log.
 - **JSON logs.** `VOICEBOX_LOG_FORMAT=json` switches the application and uvicorn loggers to one JSON object per line (`ts`, `level`, `logger`, `msg`, `request_id`, `key_id`, and for access lines `client`, `method`, `path`, `status`). Query strings still have media tokens and OAuth codes redacted, in request lines and in WebSocket handshake lines.
 - **Metrics.** `GET /metrics` (admin key) serves Prometheus metrics: HTTP requests and latency by route, queue depth and wait, synthesis duration and characters per engine, time to the first streamed chunk, Whisper/LLM slot waits, model load times, rate-limit rejections, CUDA memory. `VOICEBOX_METRICS_PORT=9464` additionally serves them on a separate unauthenticated port for scrapers that cannot send a bearer; keep that port on a private network.

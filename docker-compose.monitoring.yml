@@ -1,0 +1,49 @@
+# Add to docker-compose.yml. Metrics stay on the private Compose network.
+services:
+  voicebox:
+    environment:
+      VOICEBOX_METRICS_PORT: "9464"
+
+  prometheus:
+    image: prom/prometheus:v3.15.1
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+    ports:
+      - "127.0.0.1:${VOICEBOX_PROMETHEUS_PORT:-19090}:9090"
+    volumes:
+      - ./deploy/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./deploy/monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - ./deploy/monitoring/targets.json:/etc/prometheus/targets.json:ro
+      - prometheus-data:/prometheus
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - voicebox-net
+
+  grafana:
+    image: grafana/grafana:13.3.0
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${VOICEBOX_GRAFANA_PASSWORD:?Set VOICEBOX_GRAFANA_PASSWORD before starting monitoring}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    ports:
+      - "127.0.0.1:${VOICEBOX_GRAFANA_PORT:-13000}:3000"
+    volumes:
+      - ./deploy/monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - voicebox-net
+
+volumes:
+  prometheus-data:
+  grafana-data:

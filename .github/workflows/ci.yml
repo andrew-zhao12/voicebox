@@ -7,6 +7,13 @@ on:
       - main
 
 jobs:
+  monitoring-quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate dashboard queries and alert behavior
+        run: scripts/check-monitoring.sh
+
   frontend-quality:
     runs-on: ubuntu-latest
 

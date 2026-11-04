@@ -1,0 +1,11 @@
+apiVersion: 1
+providers:
+  - name: voicebox
+    orgId: 1
+    folder: Voicebox
+    type: file
+    disableDeletion: false
+    editable: false
+    updateIntervalSeconds: 30
+    options:
+      path: /var/lib/grafana/dashboards

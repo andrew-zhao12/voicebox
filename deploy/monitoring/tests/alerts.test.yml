@@ -1,0 +1,273 @@
+rule_files:
+- ../alerts.yml
+evaluation_interval: 1m
+tests:
+- name: target outage waits, fires, then resolves
+  interval: 1m
+  input_series:
+  - series: up{job="voicebox",instance="bad:9464"}
+    values: 1 0 0 0 1 1
+  alert_rule_test:
+  - eval_time: 2m
+    alertname: VoiceboxTargetDown
+    exp_alerts: []
+  - eval_time: 3m
+    alertname: VoiceboxTargetDown
+    exp_alerts:
+    - exp_labels:
+        job: voicebox
+        instance: bad:9464
+        severity: critical
+      exp_annotations:
+        summary: Voicebox metrics target is unreachable
+        description: Check bad:9464, its metrics port and scrape configuration. This is scrape availability, not model readiness.
+  - eval_time: 4m
+    alertname: VoiceboxTargetDown
+    exp_alerts: []
+- name: VoiceboxQueueWaitHigh needs sustained volume and isolates replicas
+  interval: 1m
+  input_series:
+  - series: voicebox_queue_wait_seconds_bucket{job="voicebox",instance="bad:9464",le="1"}
+    values: 0+0x15
+  - series: voicebox_queue_wait_seconds_bucket{job="voicebox",instance="bad:9464",le="5"}
+    values: 0+10x15
+  - series: voicebox_queue_wait_seconds_bucket{job="voicebox",instance="bad:9464",le="+Inf"}
+    values: 0+10x15
+  - series: voicebox_queue_wait_seconds_count{job="voicebox",instance="bad:9464"}
+    values: 0+10x15
+  - series: voicebox_queue_wait_seconds_bucket{job="voicebox",instance="healthy:9464",le="1"}
+    values: 0+10x15
+  - series: voicebox_queue_wait_seconds_bucket{job="voicebox",instance="healthy:9464",le="5"}
+    values: 0+10x15
+  - series: voicebox_queue_wait_seconds_bucket{job="voicebox",instance="healthy:9464",le="+Inf"}
+    values: 0+10x15
+  - series: voicebox_queue_wait_seconds_count{job="voicebox",instance="healthy:9464"}
+    values: 0+10x15
+  - series: voicebox_queue_wait_seconds_bucket{job="voicebox",instance="quiet:9464",le="1"}
+    values: 0+0x15
+  - series: voicebox_queue_wait_seconds_bucket{job="voicebox",instance="quiet:9464",le="5"}
+    values: 0+1x15
+  - series: voicebox_queue_wait_seconds_bucket{job="voicebox",instance="quiet:9464",le="+Inf"}
+    values: 0+1x15
+  - series: voicebox_queue_wait_seconds_count{job="voicebox",instance="quiet:9464"}
+    values: 0+1x15
+  - series: voicebox_queue_wait_seconds_bucket{job="voicebox",instance="idle:9464",le="1"}
+    values: 0+0x15
+  - series: voicebox_queue_wait_seconds_bucket{job="voicebox",instance="idle:9464",le="5"}
+    values: 0+0x15
+  - series: voicebox_queue_wait_seconds_bucket{job="voicebox",instance="idle:9464",le="+Inf"}
+    values: 0+0x15
+  - series: voicebox_queue_wait_seconds_count{job="voicebox",instance="idle:9464"}
+    values: 0+0x15
+  alert_rule_test:
+  - eval_time: 3m
+    alertname: VoiceboxQueueWaitHigh
+    exp_alerts: []
+  - eval_time: 10m
+    alertname: VoiceboxQueueWaitHigh
+    exp_alerts:
+    - exp_labels:
+        job: voicebox
+        instance: bad:9464
+        severity: warning
+      exp_annotations:
+        summary: Voicebox queue wait is elevated
+        description: The p95 wait on bad:9464 exceeds 2 seconds with at least 20 jobs in five minutes. Check load, worker
+          capacity and preload state.
+- name: VoiceboxSpeechFirstAudioSlow needs sustained volume and isolates replicas
+  interval: 1m
+  input_series:
+  - series: voicebox_speech_first_audio_seconds_bucket{job="voicebox",instance="bad:9464",le="1"}
+    values: 0+0x15
+  - series: voicebox_speech_first_audio_seconds_bucket{job="voicebox",instance="bad:9464",le="5"}
+    values: 0+10x15
+  - series: voicebox_speech_first_audio_seconds_bucket{job="voicebox",instance="bad:9464",le="+Inf"}
+    values: 0+10x15
+  - series: voicebox_speech_first_audio_seconds_count{job="voicebox",instance="bad:9464"}
+    values: 0+10x15
+  - series: voicebox_speech_first_audio_seconds_bucket{job="voicebox",instance="healthy:9464",le="1"}
+    values: 0+10x15
+  - series: voicebox_speech_first_audio_seconds_bucket{job="voicebox",instance="healthy:9464",le="5"}
+    values: 0+10x15
+  - series: voicebox_speech_first_audio_seconds_bucket{job="voicebox",instance="healthy:9464",le="+Inf"}
+    values: 0+10x15
+  - series: voicebox_speech_first_audio_seconds_count{job="voicebox",instance="healthy:9464"}
+    values: 0+10x15
+  - series: voicebox_speech_first_audio_seconds_bucket{job="voicebox",instance="quiet:9464",le="1"}
+    values: 0+0x15
+  - series: voicebox_speech_first_audio_seconds_bucket{job="voicebox",instance="quiet:9464",le="5"}
+    values: 0+1x15
+  - series: voicebox_speech_first_audio_seconds_bucket{job="voicebox",instance="quiet:9464",le="+Inf"}
+    values: 0+1x15
+  - series: voicebox_speech_first_audio_seconds_count{job="voicebox",instance="quiet:9464"}
+    values: 0+1x15
+  - series: voicebox_speech_first_audio_seconds_bucket{job="voicebox",instance="idle:9464",le="1"}
+    values: 0+0x15
+  - series: voicebox_speech_first_audio_seconds_bucket{job="voicebox",instance="idle:9464",le="5"}
+    values: 0+0x15
+  - series: voicebox_speech_first_audio_seconds_bucket{job="voicebox",instance="idle:9464",le="+Inf"}
+    values: 0+0x15
+  - series: voicebox_speech_first_audio_seconds_count{job="voicebox",instance="idle:9464"}
+    values: 0+0x15
+  alert_rule_test:
+  - eval_time: 3m
+    alertname: VoiceboxSpeechFirstAudioSlow
+    exp_alerts: []
+  - eval_time: 10m
+    alertname: VoiceboxSpeechFirstAudioSlow
+    exp_alerts:
+    - exp_labels:
+        job: voicebox
+        instance: bad:9464
+        severity: warning
+      exp_annotations:
+        summary: Voicebox speech first audio is slow
+        description: The p95 flush-to-first-audio time on bad:9464 exceeds 2 seconds with at least 20 observations in five
+          minutes. It includes queueing and output backpressure.
+- name: HTTP errors exclude probes and need meaningful traffic
+  interval: 1m
+  input_series:
+  - series: voicebox_http_requests_total{job="voicebox",instance="bad:9464",route="/v1/audio/speech",method="POST",status="200"}
+    values: 0+8x15
+  - series: voicebox_http_requests_total{job="voicebox",instance="bad:9464",route="/v1/audio/speech",method="POST",status="500"}
+    values: 0+2x15
+  - series: voicebox_http_requests_total{job="voicebox",instance="bad:9464",route="/health/ready",method="GET",status="503"}
+    values: 0+500x15
+  - series: voicebox_http_requests_total{job="voicebox",instance="healthy:9464",route="/v1/audio/speech",method="POST",status="200"}
+    values: 0+10x15
+  - series: voicebox_http_requests_total{job="voicebox",instance="healthy:9464",route="/v1/audio/speech",method="POST",status="500"}
+    values: 0+0x15
+  - series: voicebox_http_requests_total{job="voicebox",instance="healthy:9464",route="/health/ready",method="GET",status="503"}
+    values: 0+500x15
+  - series: voicebox_http_requests_total{job="voicebox",instance="quiet:9464",route="/v1/audio/speech",method="POST",status="200"}
+    values: 0+0x15
+  - series: voicebox_http_requests_total{job="voicebox",instance="quiet:9464",route="/v1/audio/speech",method="POST",status="500"}
+    values: 0+1x15
+  - series: voicebox_http_requests_total{job="voicebox",instance="quiet:9464",route="/health/ready",method="GET",status="503"}
+    values: 0+500x15
+  - series: voicebox_http_requests_total{job="voicebox",instance="idle:9464",route="/v1/audio/speech",method="POST",status="200"}
+    values: 0+0x15
+  - series: voicebox_http_requests_total{job="voicebox",instance="idle:9464",route="/v1/audio/speech",method="POST",status="500"}
+    values: 0+0x15
+  - series: voicebox_http_requests_total{job="voicebox",instance="idle:9464",route="/health/ready",method="GET",status="503"}
+    values: 0+500x15
+  alert_rule_test:
+  - eval_time: 10m
+    alertname: VoiceboxHTTPServerErrors
+    exp_alerts:
+    - exp_labels:
+        job: voicebox
+        instance: bad:9464
+        severity: warning
+      exp_annotations:
+        summary: Voicebox HTTP server errors are elevated
+        description: More than 5 percent of application HTTP requests on bad:9464 return 5xx. Inspect request IDs and model/queue
+          errors; health probes and metric scrapes are excluded.
+- name: Delivery ratios exclude accepted counts and cancellations are not failures
+  interval: 1m
+  input_series:
+  - series: voicebox_speech_flushes_total{job="voicebox",instance="bad:9464",status="completed"}
+    values: 0+8x15
+  - series: voicebox_speech_flushes_total{job="voicebox",instance="bad:9464",status="failed"}
+    values: 0+1x15
+  - series: voicebox_speech_flushes_total{job="voicebox",instance="bad:9464",status="abandoned"}
+    values: 0+1x15
+  - series: voicebox_speech_flushes_total{job="voicebox",instance="bad:9464",status="cancelled"}
+    values: 0+0x15
+  - series: voicebox_speech_flushes_total{job="voicebox",instance="bad:9464",status="accepted"}
+    values: 0+1000x15
+  - series: voicebox_speech_flushes_total{job="voicebox",instance="interrupted:9464",status="completed"}
+    values: 0+0x15
+  - series: voicebox_speech_flushes_total{job="voicebox",instance="interrupted:9464",status="failed"}
+    values: 0+0x15
+  - series: voicebox_speech_flushes_total{job="voicebox",instance="interrupted:9464",status="abandoned"}
+    values: 0+0x15
+  - series: voicebox_speech_flushes_total{job="voicebox",instance="interrupted:9464",status="cancelled"}
+    values: 0+10x15
+  - series: voicebox_speech_flushes_total{job="voicebox",instance="interrupted:9464",status="accepted"}
+    values: 0+1000x15
+  - series: voicebox_speech_flushes_total{job="voicebox",instance="quiet:9464",status="completed"}
+    values: 0+0x15
+  - series: voicebox_speech_flushes_total{job="voicebox",instance="quiet:9464",status="failed"}
+    values: 0+1x15
+  - series: voicebox_speech_flushes_total{job="voicebox",instance="quiet:9464",status="abandoned"}
+    values: 0+0x15
+  - series: voicebox_speech_flushes_total{job="voicebox",instance="quiet:9464",status="cancelled"}
+    values: 0+0x15
+  - series: voicebox_speech_flushes_total{job="voicebox",instance="quiet:9464",status="accepted"}
+    values: 0+1000x15
+  - series: voicebox_speech_flushes_total{job="voicebox",instance="idle:9464",status="completed"}
+    values: 0+0x15
+  - series: voicebox_speech_flushes_total{job="voicebox",instance="idle:9464",status="failed"}
+    values: 0+0x15
+  - series: voicebox_speech_flushes_total{job="voicebox",instance="idle:9464",status="abandoned"}
+    values: 0+0x15
+  - series: voicebox_speech_flushes_total{job="voicebox",instance="idle:9464",status="cancelled"}
+    values: 0+0x15
+  - series: voicebox_speech_flushes_total{job="voicebox",instance="idle:9464",status="accepted"}
+    values: 0+1000x15
+  alert_rule_test:
+  - eval_time: 10m
+    alertname: VoiceboxSpeechDeliveryFailures
+    exp_alerts:
+    - exp_labels:
+        job: voicebox
+        instance: bad:9464
+        severity: warning
+      exp_annotations:
+        summary: Voicebox speech delivery failures are elevated
+        description: More than 5 percent of terminal flushes on bad:9464 failed or were abandoned. Cancelled flushes are not
+          failures; abandonment can include ordinary client hangups.
+- name: Send timeouts survive a counter reset and later resolve
+  interval: 1m
+  input_series:
+  - series: voicebox_speech_send_timeouts_total{job="voicebox",instance="bad:9464"}
+    values: 100 101 0 1 1 1 1 1 1 1 1
+  - series: voicebox_speech_send_timeouts_total{job="voicebox",instance="healthy:9464"}
+    values: '0x10'
+  alert_rule_test:
+  - eval_time: 1m
+    alertname: VoiceboxSpeechSendTimeouts
+    exp_alerts: []
+  - eval_time: 4m
+    alertname: VoiceboxSpeechSendTimeouts
+    exp_alerts:
+    - exp_labels:
+        job: voicebox
+        instance: bad:9464
+        severity: warning
+      exp_annotations:
+        summary: Voicebox speech writes are timing out
+        description: bad:9464 could not hand audio to a client within the send deadline. Check client readers, networking
+          and output backpressure.
+  - eval_time: 10m
+    alertname: VoiceboxSpeechSendTimeouts
+    exp_alerts: []
+- name: Only flushes without speech sockets alert; missing series are not zero
+  interval: 1m
+  input_series:
+  - series: voicebox_speech_pending_flushes{job="voicebox",instance="bad:9464"}
+    values: 2x6
+  - series: voicebox_websocket_sessions{job="voicebox",instance="bad:9464",kind="speech"}
+    values: '0x6'
+  - series: voicebox_speech_pending_flushes{job="voicebox",instance="healthy:9464"}
+    values: 2x6
+  - series: voicebox_websocket_sessions{job="voicebox",instance="healthy:9464",kind="speech"}
+    values: 1x6
+  - series: voicebox_speech_pending_flushes{job="voicebox",instance="missing:9464"}
+    values: 2x6
+  alert_rule_test:
+  - eval_time: 1m
+    alertname: VoiceboxOrphanedSpeechFlushes
+    exp_alerts: []
+  - eval_time: 3m
+    alertname: VoiceboxOrphanedSpeechFlushes
+    exp_alerts:
+    - exp_labels:
+        job: voicebox
+        instance: bad:9464
+        severity: warning
+      exp_annotations:
+        summary: Voicebox speech cleanup is taking too long
+        description: bad:9464 has pending flushes but no open speech socket for two minutes. Inspect cancellation and in-flight
+          inference cleanup; do not restart a busy service blindly.

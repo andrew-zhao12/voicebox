@@ -1,0 +1,6 @@
+[
+  {
+    "targets": ["voicebox:9464"],
+    "labels": {"deployment": "local"}
+  }
+]
