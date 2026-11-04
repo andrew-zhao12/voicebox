@@ -62,6 +62,10 @@ def _report(session: AgentSession) -> None:
     def _on_state(ev: AgentStateChangedEvent) -> None:
         _record("agent_state", old=ev.old_state, new=ev.new_state, at=ev.created_at)
 
+    @session.on("agent_false_interruption")
+    def _on_false_interruption(ev) -> None:
+        _record("false_interruption", resumed=ev.resumed, at=ev.created_at)
+
     @session.on("conversation_item_added")
     def _on_item(ev: ConversationItemAddedEvent) -> None:
         item = ev.item
@@ -107,6 +111,7 @@ async def entrypoint(ctx: JobContext) -> None:
         "config",
         turn_detector=getattr(detector, "model", detector),
         interruption=str(session.interruption_detection),  # "vad", or NOT_GIVEN for the default
+        resume_false_interruption=session.options.interruption["resume_false_interruption"],
         stt_realtime=example.VOICEBOX_STT_REALTIME,
         tts_transport=example.VOICEBOX_TTS_TRANSPORT,
         greeting=example.GREETING,

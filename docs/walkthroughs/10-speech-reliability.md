@@ -78,6 +78,65 @@ separate from PR CI. It builds the checkout's server, installs separate SDK
 environments, and retains artifacts for seven days. It needs no paid LLM key.
 The default 30-second CPU reply allowance is a failure bound, not a latency SLO.
 
+## Simultaneous callers
+
+Use `--callers 2` (up to four) to exercise overlapping conversations against the
+same owned backend. The default remains one caller. Each integration runs its
+callers together, then the next integration starts; `--rounds 2` retains the
+server restart and all zero-gauge cleanup checks.
+
+```bash
+python3 scripts/run_speech_reliability.py --image voicebox:reliability \
+  --livekit-python /tmp/livekit/bin/python --pipecat-python /tmp/pipecat/bin/python \
+  --callers 2 --rounds 2 --turns 2 --duration 0 --probe-overload \
+  --out-dir /tmp/voicebox-concurrent
+```
+
+Every caller uses separate processes, rooms and recordings. LiveKit assigns three
+loopback ports per caller, starting at `--livekit-port` (7980 by default). Occupied
+ports cause failure without stopping the existing service. The runner requires a
+new or empty output directory. A fresh, bounded barrier waits for every greeting
+to finish and releases the first utterances together; `--barrier-timeout` defaults
+to 180 seconds. Later turns proceed at their natural conversation pace. A failed
+caller stops the remaining owned callers and preserves their partial reports.
+Audible timelines checkpoint atomically at most once per second while speech
+arrives, and at each completed turn, so abrupt termination retains observed audio.
+
+Each integration's `concurrent.json` reports per-caller success/errors, completed
+interruptions, successful-turn reply/follow-up/stop latency counts and nearest-rank
+p50/p95/max. The caller `load.json` files record audible microphone and received
+bot PCM intervals (int16 RMS above 500) on the shared host monotonic clock. A pass
+requires at least 0.5 seconds with **all requested callers sending audible speech
+together**, as well as every caller's usual transcript, latency and interruption
+checks. Process lifetimes alone cannot satisfy this condition. The report also
+includes bot-audio overlap; backend inference can still serialize work while
+multiple conversations are active.
+
+Server metric deltas report queue rejection, quota refusal and WebSocket close
+reasons separately from caller failures. They describe the whole group; a shared
+cancellation counter cannot establish which caller interrupted. LiveKit retains
+its recorded silence/overlap and SDK interruption assertions for each caller.
+Pipecat idle-reconnect counts cover every successful caller's turns. The dedicated
+load key explicitly allows 12,000 WebSocket events/minute per requested caller,
+with the normal shared-key limiter enabled.
+
+`--probe-overload` separately creates a key with zero pending-job admission and
+requires HTTP 429 queue refusal plus `Retry-After`. This controlled rejection is
+reported in `overload-probe.json`; it never counts as successful call capacity or
+a transport failure. Weekly/manual CI enables this probe, and manual runs expose
+the caller count. A two-call run is a functional concurrency check, not a capacity
+limit or production percentile estimate. Increase callers and duration on the
+intended hardware and retain failures alongside successful latency samples.
+
+The LiveKit example disables the SDK's automatic false-interruption resumption.
+Under CPU contention, a genuine STT final can arrive after its default two-second
+timer; resuming then briefly replays the old answer. An accidental VAD interruption
+now stops that answer too, so the caller may need to ask it to continue. The harness
+logs any resumption and fails if one occurs. It also waits for the SDK's completed
+playback event before closing a recorded reply, retaining audio-based first-speech
+latency and stop checks. A synthesis pause or short audio tail cannot stand in for
+the whole reply, and missing completion fails within the reply timeout.
+
 ## Using an actual conversational LLM
 
 Both harnesses accept `--llm configured`. Configure the usual `LLM_BASE_URL`,

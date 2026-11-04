@@ -5,7 +5,25 @@ from types import SimpleNamespace
 
 import pytest
 
-from e2e import Microphone, Recording, parse_args
+from e2e import AudioTimeline, Microphone, Recording, parse_args
+
+
+@pytest.mark.asyncio
+async def test_load_timeline_records_audible_frames_without_counting_silence():
+    timeline = AudioTimeline()
+    mic = Microphone(timeline=timeline)
+    try:
+        await mic.recv()
+        assert not timeline.intervals["caller"]
+        mic.play((1000).to_bytes(2, "little", signed=True) * 480)
+        await mic.recv()
+        assert len(timeline.intervals["caller"]) == 1
+        start, end = timeline.intervals["caller"][0]
+        assert end - start == pytest.approx(0.02)
+        await mic.recv()
+        assert timeline.intervals["caller"] == [[start, end]]
+    finally:
+        mic.stop()
 
 
 @pytest.mark.asyncio

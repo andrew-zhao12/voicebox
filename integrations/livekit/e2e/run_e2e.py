@@ -34,6 +34,7 @@ import ast
 import json
 import os
 import re
+import secrets
 import signal
 import socket
 import statistics
@@ -397,12 +398,16 @@ class Session:
             "--timeout",
             str(args.session_timeout),
         ]
+        if args.agent != "example":
+            cmd += ["--playback-log", str(run.out / "worker.log")]
         if args.barge_in:
             cmd += ["--barge-in", str(run.barge_wav), "--barge-after", str(args.barge_after)]
         env = dict(os.environ, LIVEKIT_URL=run.livekit.url, LIVEKIT_API_KEY="devkey")
         env.update(
             LIVEKIT_API_SECRET="secret", PYTHONWARNINGS="ignore", PYTHONDONTWRITEBYTECODE="1"
         )
+        if self.index > 1:
+            env.pop("VOICEBOX_TEST_BARRIER", None)
         started = time.monotonic()
         try:
             done = subprocess.run(
@@ -548,6 +553,11 @@ class Session:
             return
 
         events = [r["e2e"] for r in records if isinstance(r.get("e2e"), dict)]
+        resumed = [e for e in events if e["event"] == "false_interruption" and e.get("resumed")]
+        self.evidence["false_interruption_resumptions"] = len(resumed)
+        self.check(
+            not resumed, "SDK resumed an interrupted answer before the caller's final transcript"
+        )
         config = next((e for e in events if e["event"] == "config"), {})
         self.evidence["turn_detector"] = config.get("turn_detector")
         self.evidence["interruption"] = config.get("interruption")
@@ -605,6 +615,9 @@ class Session:
         if self.args.agent == "e2e":
             interrupted = self.evidence.get("first_reply_interrupted") is True
             self.check(interrupted, "first reply not marked interrupted")
+        if os.getenv("VOICEBOX_TEST_BARRIER"):
+            self.evidence["voicebox_cancellation_scope"] = "shared server; counters are group-wide"
+            return
         # A request cut before its first chunk ends as a 499; one cut mid-stream
         # shows up as a cancelled or abandoned streaming job.
         abandoned = []
@@ -631,7 +644,7 @@ class Run:
 
     def __init__(self, args: argparse.Namespace) -> None:
         self.args = args
-        self.run_id = time.strftime("%Y%m%d-%H%M%S")
+        self.run_id = time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(3)
         # A worker left behind by an earlier run (one killed with SIGKILL) may reconnect to
         # this run's server; under its own name it never receives this run's dispatches.
         self.agent_name = f"{AGENT_NAME}-{self.run_id}"

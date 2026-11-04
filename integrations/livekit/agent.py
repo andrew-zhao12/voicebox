@@ -224,7 +224,9 @@ def build_session(*, vad: VAD, llm: LLM) -> AgentSession:
         turn_handling={
             # v1-mini runs in-process; its weights ship with livekit-agents.
             "turn_detection": inference.TurnDetector(version="v1-mini"),
-            "interruption": {"mode": "vad"},
+            # Local STT can finish after the SDK's default two-second false-interruption
+            # timer. Resume would replay the old answer before a genuine barge-in final.
+            "interruption": {"mode": "vad", "resume_false_interruption": False},
         },
     )
 

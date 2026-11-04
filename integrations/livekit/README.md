@@ -120,9 +120,14 @@ LiveKit CLI (`lk agent dev`).
 Things the example does on purpose:
 
 - **Turn-taking stays local.** It passes `inference.TurnDetector(version="v1-mini")` and
-  `interruption={"mode": "vad"}`. Left to its defaults, LiveKit Agents 1.8 uses LiveKit Cloud's
+  `interruption={"mode": "vad", "resume_false_interruption": False}`. Left to its defaults,
+  LiveKit Agents 1.8 uses LiveKit Cloud's
   end-of-turn and interruption models in `console` and `dev` mode. The `v1-mini` weights ship with
   `livekit-agents` (in `livekit-local-inference`), so nothing is downloaded at run time.
+- **A barge-in stops the old answer permanently.** False-interruption resumption is disabled:
+  local STT under CPU load can finish after the SDK's default two-second timer, which would
+  otherwise resume the old answer just before a genuine transcript arrives. The tradeoff is
+  that an accidental VAD interruption also stops the answer; the caller can ask it to continue.
 - **`wav`, not the plugin's default `mp3`.** Without ffmpeg on the server, `mp3` arrives only
   once the whole sentence is synthesized; `wav` streams chunk by chunk and carries its sample
   rate in the header. (`pcm` works too: `/v1/audio/speech` sends it at 24 kHz, the rate the

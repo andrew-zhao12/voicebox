@@ -89,6 +89,7 @@ def test_turn_taking_stays_local_under_livekits_dev_defaults(monkeypatch):
     session = asyncio.run(build())
     assert session.turn_detection.model == "turn-detector-v1-mini"
     assert session.interruption_detection == "vad"
+    assert session.options.interruption["resume_false_interruption"] is False
 
 
 def test_native_transport_reads_pronunciations_and_speech_controls(monkeypatch, tmp_path):

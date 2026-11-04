@@ -164,6 +164,26 @@ def test_the_e2e_worker_must_report_local_turn_taking(tmp_path, config, local):
     assert bool(flagged) is not local
 
 
+def test_false_interruption_resumption_cannot_be_hidden_by_a_correct_later_reply(tmp_path):
+    run = make_run(tmp_path)
+    session = run_e2e.Session(run, 1)
+    write_worker_log(
+        run,
+        session.room,
+        [
+            {
+                "message": "E2E false_interruption",
+                "e2e": {"event": "false_interruption", "resumed": True},
+            },
+        ],
+    )
+    session._check_agent(REPORT)
+    assert session.evidence["false_interruption_resumptions"] == 1
+    assert (
+        "SDK resumed an interrupted answer before the caller's final transcript" in session.failures
+    )
+
+
 @pytest.mark.parametrize(
     ("line", "local"),
     [

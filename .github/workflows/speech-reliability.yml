@@ -8,6 +8,10 @@ on:
         description: Minimum seconds per integration in each of two restart passes
         type: number
         default: 180
+      callers:
+        description: Simultaneous callers per integration (1 to 4; starts with synchronized speech)
+        type: number
+        default: 1
   schedule:
     - cron: '23 7 * * 1'
 
@@ -47,11 +51,12 @@ jobs:
           /tmp/livekit/bin/python integrations/livekit/agent.py download-files
       - name: Repeated conversations, barge-in, idle reconnect and server restart
         env:
-          SOAK_DURATION: ${{ inputs.duration || 180 }}
+          SOAK_DURATION: ${{ inputs.duration }}
+          CALLERS: ${{ inputs.callers }}
         run: >-
           python scripts/run_speech_reliability.py --image voicebox:reliability
           --livekit-python /tmp/livekit/bin/python --pipecat-python /tmp/pipecat/bin/python
-          --duration "$SOAK_DURATION" --out-dir artifacts
+          --duration "${SOAK_DURATION:-180}" --callers "${CALLERS:-1}" --probe-overload --out-dir artifacts
       - name: Upload reports and synthetic recordings
         if: always()
         uses: actions/upload-artifact@v4

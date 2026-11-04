@@ -34,6 +34,9 @@ from bot import GREETING, Settings
 from services import SAMPLE_RATE
 from smoke import wav_bytes, word_error_rate
 
+sys.path.append(str(Path(__file__).resolve().parents[1]))
+from speech_test_support import AudioTimeline, wait_for_callers
+
 HERE = Path(__file__).resolve().parent
 USER_LINE = "Hi there. Could you tell me what the weather is like today?"
 BARGE_LINE = "Sorry to interrupt. What time is it in Tokyo right now?"
@@ -48,7 +51,7 @@ FRAME_SAMPLES = SAMPLE_RATE // 50
 class Microphone(AudioStreamTrack):
     """A paced microphone that sends silence until the caller starts its utterance."""
 
-    def __init__(self, pcm: bytes = b""):
+    def __init__(self, pcm: bytes = b"", timeline: AudioTimeline | None = None):
         super().__init__()
         self.pcm = pcm
         self.offset = 0
@@ -57,6 +60,7 @@ class Microphone(AudioStreamTrack):
         self.pts = 0
         self.started: float | None = None
         self.speech_end = 0.0
+        self.timeline = timeline
 
     def play(self, pcm: bytes) -> None:
         """Start another utterance on the same paced microphone track."""
@@ -75,6 +79,10 @@ class Microphone(AudioStreamTrack):
         audio = b""
         if self.speaking and self.offset < len(self.pcm):
             audio = self.pcm[self.offset : self.offset + FRAME_SAMPLES * 2]
+            if self.timeline:
+                samples = np.frombuffer(audio, dtype="<i2").astype(np.float32)
+                if np.sqrt(np.mean(samples**2)) > 500:
+                    self.timeline.add("caller", time.monotonic(), len(audio) / 2 / SAMPLE_RATE)
             self.offset += len(audio)
             if self.offset == len(self.pcm):
                 self.speech_end = time.monotonic() + len(audio) / 2 / SAMPLE_RATE
@@ -91,9 +99,10 @@ class Microphone(AudioStreamTrack):
 class Recording:
     """Collect received audio and detect audible starts and quiet tails."""
 
-    def __init__(self):
+    def __init__(self, timeline: AudioTimeline | None = None):
         self.chunks: list[bytes] = []
         self.loud: list[tuple[int, float]] = []
+        self.timeline = timeline
 
     async def receive(self, track):
         resampler = AudioResampler(format="s16", layout="mono", rate=SAMPLE_RATE)
@@ -103,7 +112,10 @@ class Recording:
                 for mono in resampler.resample(frame):
                     pcm = mono.to_ndarray().reshape(-1)
                     if np.sqrt(np.mean(pcm.astype(np.float32) ** 2)) > 500:
-                        self.loud.append((len(self.chunks), time.monotonic()))
+                        observed = time.monotonic()
+                        self.loud.append((len(self.chunks), observed))
+                        if self.timeline:
+                            self.timeline.add("bot", observed, pcm.size / SAMPLE_RATE)
                     self.chunks.append(pcm.astype("<i2").tobytes())
         except MediaStreamError:
             return
@@ -147,8 +159,9 @@ async def keep_alive(channel):
 async def conversation(url: str, audio: dict[str, bytes], out: Path, args) -> dict:
     """Exercise repeated turns on one WebRTC connection; keep recording memory bounded."""
     peer = RTCPeerConnection(RTCConfiguration(iceServers=[]))
-    mic = Microphone()
-    recording = Recording()
+    timeline = AudioTimeline(out / "load.json") if os.getenv("VOICEBOX_TEST_BARRIER") else None
+    mic = Microphone(timeline=timeline)
+    recording = Recording(timeline)
     tasks: list[asyncio.Task] = []
     peer.addTrack(mic)
     channel = peer.createDataChannel("chat")
@@ -172,6 +185,7 @@ async def conversation(url: str, audio: dict[str, bytes], out: Path, args) -> di
         tasks.append(asyncio.create_task(keep_alive(channel)))
         await recording.wait_quiet(0, args.timeout)
         recording.save(out / "greeting.wav", 0)
+        await wait_for_callers(args.timeout)
         started = time.monotonic()
         while len(result["turns"]) < args.turns or time.monotonic() - started < args.duration:
             if result["turns"]:
@@ -217,6 +231,8 @@ async def conversation(url: str, audio: dict[str, bytes], out: Path, args) -> di
             result["turns"].append(turn)
             # Preserve completed-turn evidence if a later turn fails or the run is interrupted.
             (out / "conversation.json").write_text(json.dumps(result, indent=2) + "\n")
+            if timeline:
+                timeline.save(out / "load.json")
         result["reply_latency_s"] = result["turns"][0]["reply_latency_s"]
         result["conversation_s"] = round(time.monotonic() - started, 3)
         return result
@@ -226,6 +242,8 @@ async def conversation(url: str, audio: dict[str, bytes], out: Path, args) -> di
         await asyncio.gather(*tasks, return_exceptions=True)
         mic.stop()
         await peer.close()
+        if timeline:
+            timeline.save(out / "load.json")
 
 
 async def wait_ready(proc: subprocess.Popen, url: str, timeout: float):

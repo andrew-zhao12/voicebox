@@ -127,7 +127,7 @@ async def entrypoint(ctx: JobContext) -> None:
         ),
         turn_handling={
             "turn_detection": inference.TurnDetector(version="v1-mini"),  # local model
-            "interruption": {"mode": "vad"},
+            "interruption": {"mode": "vad", "resume_false_interruption": False},
         },
     )
     await session.start(agent=Agent(instructions="You are a helpful voice assistant. Keep replies short."), room=ctx.room)
@@ -242,7 +242,7 @@ So the first audio of a reply waits for the first sentence of the LLM's answer, 
 
 ### Interruptions
 
-When the caller talks over the agent, LiveKit pauses playback at once (0.7 s into the caller's speech in the [measurements](#latency)) and closes the speech request in flight only when the caller's final transcript arrives. Until then it may still resume the reply, if the sound brings no transcript within 2 s of silence (a false interruption), so Voicebox keeps synthesizing the reply's sentences while the caller talks. With `"interruption": {"mode": "vad", "resume_false_interruption": False}` LiveKit closes the request as soon as the interruption starts instead, and never resumes. Once the request is closed:
+When the caller talks over the agent, the example stops playback and closes the speech request as soon as LiveKit detects the interruption. It sets `"interruption": {"mode": "vad", "resume_false_interruption": False}` because local STT under CPU contention can finish after the SDK's default two-second false-interruption timer. Automatically resuming then briefly replays the old answer before the genuine transcript arrives. The tradeoff is that accidental VAD interruptions also stop the answer; the caller can ask it to continue. Once the request is closed:
 
 - **Before its first audio**, Voicebox gives the job up: a job still queued is skipped at once, a running one stops when the engine call in progress returns (an engine call cannot be interrupted), and either way the key's pending slot is freed. The request is counted as `499`.
 - **While its audio streams**, the job stops after the chunk being synthesized.
@@ -305,7 +305,7 @@ LiveKit decides when the caller has finished speaking; Voicebox only transcribes
 ```python
 turn_handling={
     "turn_detection": inference.TurnDetector(version="v1-mini"),
-    "interruption": {"mode": "vad"},
+    "interruption": {"mode": "vad", "resume_false_interruption": False},
 },
 ```
 

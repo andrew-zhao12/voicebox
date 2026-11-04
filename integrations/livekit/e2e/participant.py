@@ -23,6 +23,7 @@ import argparse
 import asyncio
 import bisect
 import json
+import math
 import os
 import sys
 import time
@@ -33,6 +34,9 @@ from pathlib import Path
 
 import numpy as np
 from livekit import api, rtc
+
+sys.path.append(str(Path(__file__).resolve().parents[2]))
+from speech_test_support import AudioTimeline, wait_for_callers
 
 REC_RATE = 48000
 FRAME_S = 0.01
@@ -67,7 +71,7 @@ def speech_bounds(pcm: np.ndarray, rate: int, threshold: float) -> tuple[int, in
 class Recorder:
     """The agent's audio frames, with their arrival times and loudness."""
 
-    def __init__(self, t0: float, threshold: float) -> None:
+    def __init__(self, t0: float, threshold: float, timeline: AudioTimeline | None = None) -> None:
         self.t0 = t0
         self.threshold = threshold
         self.frames: list[np.ndarray] = []
@@ -76,6 +80,7 @@ class Recorder:
         self.loud_starts: list[float] = []  # start of each loud frame, ascending
         self.last_loud: float | None = None
         self.track_at: float | None = None
+        self.timeline = timeline
 
     def now(self) -> float:
         return time.monotonic() - self.t0
@@ -92,6 +97,8 @@ class Recorder:
         if loud:
             self.loud_starts.append(t - pcm.size / REC_RATE)
             self.last_loud = t
+            if self.timeline:
+                self.timeline.add("bot", self.t0 + t - pcm.size / REC_RATE, pcm.size / REC_RATE)
 
     def first_loud_after(self, t: float) -> float | None:
         """Start of the first loud frame that began at or after *t*."""
@@ -149,6 +156,63 @@ class Recorder:
         return round(pcm.size / REC_RATE, 3)
 
 
+class PlaybackLog:
+    """Read the local SDK's completed playback events without mistaking chunk gaps for EOF."""
+
+    def __init__(self, path: Path, room: str, wall_zero: float) -> None:
+        self.path, self.room, self.wall_zero = path, room, wall_zero
+        self.offset = 0
+        self.completed: list[tuple[float, float]] = []
+
+    def after(self, after: float) -> tuple[float, float] | None:
+        if not self.path.exists():
+            return None
+        with self.path.open() as handle:
+            handle.seek(self.offset)
+            while True:
+                line = handle.readline()
+                if not line.endswith("\n"):
+                    break  # a concurrent JSON log write may still be incomplete
+                self.offset = handle.tell()
+                try:
+                    record = json.loads(line)
+                    event = record.get("e2e", {})
+                    if (
+                        record.get("room") != self.room
+                        or event.get("event") != "item"
+                        or event.get("role") != "assistant"
+                        or event.get("interrupted") is not False
+                    ):
+                        continue
+                    metrics = event["metrics"]
+                    start = metrics["started_speaking_at"] - self.wall_zero
+                    end = metrics["stopped_speaking_at"] - self.wall_zero
+                    if math.isfinite(start) and math.isfinite(end) and end >= start:
+                        self.completed = [*self.completed[-3:], (start, end)]
+                except (ValueError, TypeError, KeyError):
+                    continue
+        return next((span for span in self.completed if span[0] >= after), None)
+
+
+async def recorded_reply(rec, playback, after: float, quiet: float, timeout: float):
+    """Keep first-audible latency, but retain audio until the SDK finishes the response."""
+    deadline = rec.now() + timeout
+    start_bound = after
+    if playback:
+        if not await rec.wait_for(lambda: playback.after(after) is not None, timeout):
+            raise RuntimeError("SDK did not finish reply playback before the timeout")
+        start_bound = max(after, playback.after(after)[0])
+    if not await rec.wait_for(
+        lambda: rec.first_loud_after(start_bound) is not None, max(0, deadline - rec.now())
+    ):
+        raise RuntimeError("SDK reply had no recorded audible audio")
+    start = rec.first_loud_after(start_bound)
+    end = await rec.wait_quiet(start, quiet, max(0, deadline - rec.now()))
+    if end is None:
+        raise RuntimeError("reply never ended")
+    return start, end
+
+
 @dataclass
 class Mic:
     """A microphone track that always sends 10 ms frames: queued speech, else silence.
@@ -160,6 +224,7 @@ class Mic:
     room: rtc.Room
     rate: int
     t0: float
+    timeline: AudioTimeline | None = None
     queue: list[np.ndarray] = field(default_factory=list)
     sent_at: list[float] = field(default_factory=list)
     idle: asyncio.Event = field(default_factory=asyncio.Event)
@@ -196,7 +261,10 @@ class Mic:
                 start, i = time.monotonic(), 0
             if self.queue:
                 chunk = self.queue.pop(0)
-                self.sent_at.append(time.monotonic() - self.t0)
+                captured = time.monotonic()
+                self.sent_at.append(captured - self.t0)
+                if self.timeline and np.sqrt(np.mean(chunk.astype(np.float32) ** 2)) > 500:
+                    self.timeline.add("caller", captured, FRAME_S)
                 if not self.queue:
                     self.idle.set()
             else:
@@ -235,7 +303,7 @@ async def dispatch(url: str, agent_name: str, room: str) -> str:
         return (await lk.agent_dispatch.create_dispatch(req)).id
 
 
-async def run_turn(rec, mic, speech, barge, args) -> dict:
+async def run_turn(rec, mic, speech, barge, args, playback=None) -> dict:
     """One normal/interrupted exchange on an already connected room."""
     phases = {}
     phases["user_start"], phases["user_end"] = await mic.say(
@@ -266,18 +334,16 @@ async def run_turn(rec, mic, speech, barge, args) -> dict:
         )
         if not seen:
             raise RuntimeError("no reply after the barge-in")
-        phases["barge_reply_start"] = rec.first_loud_after(phases["barge_end"])
-        end = await rec.wait_quiet(
-            phases["barge_reply_start"], args.reply_silence, args.reply_timeout
+        phases["barge_reply_start"], phases["barge_reply_end"] = await recorded_reply(
+            rec, playback, phases["barge_end"], args.reply_silence, args.reply_timeout
         )
-        if end is None:
-            raise RuntimeError("reply after barge-in never ended")
-        phases["barge_reply_end"] = end
+        phases["audio_before_barge_reply_s"] = rec.loud_between(
+            phases["barge_end"], phases["barge_reply_start"]
+        )
     else:
-        end = await rec.wait_quiet(phases["reply_start"], args.reply_silence, args.reply_timeout)
-        if end is None:
-            raise RuntimeError("reply never ended")
-        phases["reply_end"] = end
+        phases["reply_start"], phases["reply_end"] = await recorded_reply(
+            rec, playback, phases["user_end"], args.reply_silence, args.reply_timeout
+        )
     return phases
 
 
@@ -293,7 +359,13 @@ async def run(args: argparse.Namespace) -> dict:
     room = rtc.Room()
     t0 = time.monotonic()
     report: dict = {"room": args.room, "t0_wall": time.time() - (time.monotonic() - t0)}
-    rec = Recorder(t0, args.rms_threshold)
+    timeline = AudioTimeline(out / "load.json") if os.getenv("VOICEBOX_TEST_CALLER") else None
+    rec = Recorder(t0, args.rms_threshold, timeline)
+    playback = (
+        PlaybackLog(Path(args.playback_log), args.room, report["t0_wall"])
+        if args.playback_log
+        else None
+    )
     tasks: list[asyncio.Task] = []
 
     async def record(track: rtc.Track) -> None:
@@ -308,33 +380,30 @@ async def run(args: argparse.Namespace) -> dict:
         if track.kind == rtc.TrackKind.KIND_AUDIO and not tasks:  # the agent's voice
             tasks.append(asyncio.create_task(record(track)))
 
-    await room.connect(url, join_token(args.identity, args.room))
-    report["connect_s"] = round(rec.now(), 3)
-    mic = Mic(room, speech[1], t0)
-    await mic.start()
-    if args.dispatch_agent:
-        report["dispatch_id"] = await dispatch(url, args.dispatch_agent, args.room)
-
+    mic = Mic(room, speech[1], t0, timeline)
     phases: dict[str, float] = {}
     try:
+        await room.connect(url, join_token(args.identity, args.room))
+        report["connect_s"] = round(rec.now(), 3)
+        await mic.start()
+        if args.dispatch_agent:
+            report["dispatch_id"] = await dispatch(url, args.dispatch_agent, args.room)
         if not await rec.wait_for(lambda: rec.track_at is not None, args.join_timeout):
             report["error"] = "the agent published no audio track"
             return report
         report["agent_track_s"] = round(rec.track_at, 3)
 
-        greeting_end = await rec.wait_quiet(0.0, args.greeting_gap, args.greeting_timeout)
-        if greeting_end is None:
-            report["error"] = "no greeting, or it never ended"
-            return report
-        phases["greeting_start"] = rec.first_loud_after(0.0) or 0.0
-        phases["greeting_end"] = greeting_end
+        phases["greeting_start"], phases["greeting_end"] = await recorded_reply(
+            rec, playback, 0.0, args.greeting_gap, args.greeting_timeout
+        )
 
         report["turns"] = []
         rec.write(out / "greeting.wav", 0.0, rec.now())
+        await wait_for_callers(args.join_timeout)
         for number in range(1, args.turns + 1):
             if number > 1:
                 await asyncio.sleep(args.idle_between)
-            turn = await run_turn(rec, mic, speech, barge, args)
+            turn = await run_turn(rec, mic, speech, barge, args, playback)
             prefix = "" if number == 1 else f"turn-{number}-"
             reply_end = turn.get("agent_stop", turn.get("reply_end", rec.now())) + FRAME_S
             rec.write(out / f"{prefix}reply.wav", turn["user_end"], reply_end)
@@ -368,6 +437,8 @@ async def run(args: argparse.Namespace) -> dict:
             rec.loud_starts.clear()
             rec.last_loud = None
             (out / "progress.json").write_text(json.dumps(report, indent=2) + "\n")
+            if timeline:
+                timeline.save(out / "load.json")
     except RuntimeError as exc:
         report["error"] = str(exc)
     finally:
@@ -375,6 +446,8 @@ async def run(args: argparse.Namespace) -> dict:
         for t in tasks:
             t.cancel()
         await room.disconnect()
+        if timeline:
+            timeline.save(out / "load.json")
         report["phases"] = {k: round(v, 3) for k, v in phases.items()}
 
     return report
@@ -385,6 +458,7 @@ def main() -> int:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     ap.add_argument("--room", required=True)
+    ap.add_argument("--playback-log", help="local e2e worker JSON log for SDK playback completion")
     ap.add_argument("--speak", required=True, help="16-bit WAV the user says after the greeting")
     ap.add_argument("--out-dir", required=True, help="where the agent's audio and report.json go")
     ap.add_argument("--identity", default="e2e-user")
