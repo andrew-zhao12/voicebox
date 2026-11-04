@@ -51,6 +51,7 @@ class ApiKeyCreate(BaseModel):
         default=None,
         description=(
             "Overrides: requests, inference, uploads_bytes, tts_chars (per minute), "
+            "websocket_events (per minute, two-second burst), "
             "max_pending_jobs, max_voices, max_realtime_sessions (counts); null = unlimited."
         ),
     )

@@ -14,7 +14,14 @@ from backend.auth.principal import KeyLimits, Principal, principal_var
 from backend.observability import logs, metrics
 from backend.observability.requestid import RequestIdMiddleware, current_request_id, request_id_var
 from backend.observability.trace import flush_id_var, job_id_var, session_id_var
+from backend.observability.websocket import close_reason
 from backend.tests.security_testapp import build_test_app
+
+
+def test_socket_retry_details_do_not_create_close_reason_labels():
+    assert close_reason("rate_limit_exceeded; retry_after_s=1") == "rate_limit_exceeded"
+    assert close_reason("rate_limit_exceeded; retry_after_s=60") == "rate_limit_exceeded"
+    assert close_reason("arbitrary-private-content; retry_after_s=1") == "other"
 
 
 @pytest.fixture

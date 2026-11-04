@@ -49,7 +49,7 @@ The full list of routes a client key may call:
 | GET | `/v1`, `/v1/models`, `/v1/voices` |
 | POST | `/v1/audio/speech`, `/v1/audio/transcriptions`, `/v1/voices` |
 | DELETE | `/v1/voices/{voice}` (voices the key created) |
-| WebSocket | `/v1/realtime?intent=transcription`, `/v1/realtime/transcription` |
+| WebSocket | `/v1/realtime?intent=transcription`, `/v1/realtime/transcription`, `/v1/audio/speech/stream` |
 
 Everything else is admin-only. A client key on an admin route gets `403`; a request without a key gets `401`. Unknown paths answer the same way, so nobody can map the API without a key.
 
@@ -143,7 +143,8 @@ backend/venv/bin/python -m backend.keys create --id batch-job --role client \
 
 # A LiveKit Agents worker serving about eight calls at once
 backend/venv/bin/python -m backend.keys create --id livekit-agent --role client \
-  --limit inference=600 --limit requests=1200 --limit max_pending_jobs=16 --limit max_realtime_sessions=8
+  --limit inference=600 --limit requests=1200 --limit websocket_events=48000 \
+  --limit max_pending_jobs=16 --limit max_realtime_sessions=8
 
 backend/venv/bin/python -m backend.keys list
 backend/venv/bin/python -m backend.keys revoke --id myapp
@@ -246,22 +247,29 @@ Limits are token buckets per key, refilled continuously (a limit of 300 per minu
 
 | Limit | Admin key | Client key | Notes |
 |-------|-----------|------------|-------|
-| Requests per minute | 1200 | 300 | Every authenticated request |
+| Requests per minute | 1200 | 300 | Every authenticated HTTP request |
 | Inference requests per minute | 120 | 30 | TTS, STT and LLM routes, the MCP `speak` and `transcribe` tools, and each live transcription session |
 | Upload bytes per minute | 2 GiB | 256 MiB | Request bodies, from `Content-Length` or counted as they arrive |
 | TTS characters per minute | 600,000 | 60,000 | The text of each `/generate`, `/generate/stream`, `/speak` and `/v1/audio/speech` call, charged up front |
+| WebSocket events per minute | 120,000 | 12,000 | Incoming messages across all speech and transcription sockets for the key; burst capacity 4,000 / 400 |
 | Pending queued jobs | unlimited | 4 | Generations waiting in or running through the queue at once |
 | Voices per key | unlimited | 50 | Cloned voices the key created through `POST /v1/voices` (a count, not a rate) |
-| Live transcription sessions | unlimited | 2 | Open `/v1/realtime` and `/v1/realtime/transcription` sockets at once (a count); `VOICEBOX_REALTIME_MAX_SESSIONS` caps the whole server |
+| Live speech sessions | unlimited | 2 | Open transcription and incremental speech sockets combined (a count); `VOICEBOX_REALTIME_MAX_SESSIONS` and `VOICEBOX_SPEECH_MAX_SESSIONS` cap each kind for the whole server |
 | Global queue depth | 32 | 32 | Whole server, all keys together; `VOICEBOX_MAX_QUEUE_DEPTH` |
 | Failed authentications per minute | 30 per IP | 30 per IP | Bad keys and `403`s; a valid key keeps working regardless |
 | Anonymous requests per minute | 300 per IP | 300 per IP | The public endpoints above |
 
-Every limited response carries `RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset`; a rejected request gets `429` with `Retry-After`. A full queue also answers `429`.
+Every limited HTTP response carries `RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset`; a rejected request gets `429` with `Retry-After`. A full queue also answers `429`.
+
+`websocket_events` has a burst capacity equal to two seconds of its refill rate, rounded up to at least one message. The client default supports 200 messages/second with a 400-message burst. Audio packets, text tokens, control commands, malformed JSON and invalid binary messages each cost one event, before parsing or decoding. Transport ping/pong and disconnect frames do not count. Upload-byte, character and inference quotas remain separate.
+
+All sockets and media tokens for the same key share this event budget; reconnecting does not reset it. Give concurrent callers a higher `websocket_events` allowance alongside their session and inference limits. For example, four calls each sending 50 audio packets and 100 text/control messages per second fit within `websocket_events=48000` (800/second, burst 1,600).
+
+The first rejected event stops that socket's reader and closes it with `1013`. Speech and Voicebox transcription clients receive `error.code="rate_limit_exceeded"` and `error.retry_after_s`. The OpenAI transcription dialect uses a bare close, with reason `rate_limit_exceeded; retry_after_s=N`, so SDKs can reconnect without treating an error event as fatal. Wait the indicated interval before reconnecting. An event-limit close cancels outstanding speech and does not flush uncommitted transcription audio.
 
 The buckets live in the server process. With several replicas behind a load balancer (see [Scaling](/overview/scaling)) each replica counts on its own, so a key's effective budget is its limit times the number of replicas it is routed to.
 
-Per-key overrides live in the `limits` object of each entry in `api_keys.json`, which is what the `--limit` flags of `backend.keys create` and the `limits` field of `POST /auth/keys` write. The fields are `requests`, `inference`, `uploads_bytes`, `tts_chars`, `max_pending_jobs`, `max_voices` and `max_realtime_sessions`; `null` means unlimited.
+Per-key overrides live in the `limits` object of each entry in `api_keys.json`, which is what the `--limit` flags of `backend.keys create` and the `limits` field of `POST /auth/keys` write. The fields are `requests`, `inference`, `uploads_bytes`, `tts_chars`, `websocket_events`, `max_pending_jobs`, `max_voices` and `max_realtime_sessions`; `null` means unlimited. `websocket_events=0` rejects every incoming data message.
 
 ```json
 {

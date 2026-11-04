@@ -156,12 +156,14 @@ Both paths read either shape of session update and take `?model=` (for example `
   | `conversation.item.input_audio_transcription.delta` | `item_id`, `content_index` (always `0`), `delta` |
   | `conversation.item.input_audio_transcription.completed` | `item_id`, `content_index`, `transcript`, `usage` (`{"type": "duration", "seconds": ...}`, audio duration), plus `words` when requested |
   | `conversation.item.input_audio_transcription.failed` | `item_id`, `content_index`, `error` with a `code`: `transcription_failed`, `whisper_busy` or `session_closed` |
-  | `error` | `error` with `type`, `code`, `message`, and `event_id` when the client event that caused it had one |
+  | `error` | `error` with `type`, `code`, `message`, `event_id` when the client event that caused it had one, and `retry_after_s` for an event-rate rejection |
 
   Deltas are append-only: only the words two consecutive passes agree on are sent, and `completed` is the authoritative text (it may revise earlier deltas).
 - **Limits**: messages up to 1 MiB, utterances are cut at 30 s (one Whisper window), sessions end after `VOICEBOX_REALTIME_IDLE_S` seconds without a message (default 60, minimum 15) or after `VOICEBOX_REALTIME_MAX_SESSION_S` (default 1800), at most `VOICEBOX_REALTIME_MAX_SESSIONS` (default 4) sessions per server and `max_realtime_sessions` per key (default 2, shared with incremental speech sockets). At most eight utterances of a session wait for their final pass at once; the next one fails straight away with `whisper_busy`, so audio sent faster than Whisper transcribes it is dropped rather than queued. Every session costs one `inference` request and the audio counts against `uploads_bytes`.
 
-**Closing.** The close reason is the code word in the table. Before an idle, too-long or shutdown close, the server commits the utterance in progress, stops partials, ignores further audio and delivers the pending finals, waiting up to 10 s (and no longer than `VOICEBOX_DRAIN_TIMEOUT_S` while the server stops); a final still missing after that arrives as `...failed` with code `session_closed`. On shutdown this needs `VOICEBOX_SHUTDOWN_DELAY_S` above 0 (see [Deployment](/overview/deployment#5-graceful-stop)); without it the socket closes as soon as the signal arrives and the utterance in progress is lost.
+Every incoming text or binary message, including control commands and malformed payloads, counts against the per-key `websocket_events` budget before parsing or audio decoding. The client default is 12,000/minute (200/second) with a 400-message burst, shared across the key's TTS and STT sockets on this replica. Reconnecting does not reset it. Byte and inference limits remain separate; [increase the event allowance](/overview/api-keys#rate-limits) when a key serves concurrent callers.
+
+**Closing.** The close reason is the code word in the table; event-rate closes append `; retry_after_s=N`. Before an idle, too-long or shutdown close, the server commits the utterance in progress, stops partials, ignores further audio and delivers the pending finals, waiting up to 10 s (and no longer than `VOICEBOX_DRAIN_TIMEOUT_S` while the server stops); a final still missing after that arrives as `...failed` with code `session_closed`. An event-rate close stops reading and discards uncommitted audio. On shutdown this needs `VOICEBOX_SHUTDOWN_DELAY_S` above 0 (see [Deployment](/overview/deployment#5-graceful-stop)); without it the socket closes as soon as the signal arrives and the utterance in progress is lost.
 
 | Close | Reason | When |
 |-------|--------|------|
@@ -171,7 +173,7 @@ Both paths read either shape of session update and take `?model=` (for example `
 | `1012` | `server_shutting_down` | The server is stopping; reconnect |
 | `1013` | `session_limit_reached`, `rate_limit_exceeded` | Session cap or rate limit; try again later |
 
-On `/v1/realtime/transcription` every close except `1011` is preceded by an `error` event with the same code. On `/v1/realtime` only the `1008` closes are, because OpenAI clients treat any `error` event as fatal: the other closes come without one, and the client reconnects.
+On `/v1/realtime/transcription` every close except `1011` is preceded by an `error` event with the same code; an event-rate error also includes `error.retry_after_s`. On `/v1/realtime` only the `1008` closes are announced, because OpenAI clients treat any `error` event as fatal: the other closes come without one. For event-rate closes, wait the `retry_after_s` interval in the close reason before reconnecting.
 
 ```python
 import asyncio, base64, json, websockets

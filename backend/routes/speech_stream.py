@@ -206,9 +206,21 @@ class _Connection:
         try:
             while True:
                 message = await self.websocket.receive()
+                if message["type"] == "websocket.receive":
+                    charge("websocket_events")
                 await self._put(self.inbound, message, "inbound")
                 if message["type"] == "websocket.disconnect":
                     return
+        except RateLimited as exc:
+            await self._put(
+                self.inbound,
+                {
+                    "type": "voicebox.rate_limited",
+                    "detail": str(exc.detail),
+                    "retry_after_s": exc.decision.retry_after_s,
+                },
+                "inbound",
+            )
         except Exception:
             await self._put(self.inbound, {"type": "websocket.disconnect"}, "inbound")
 
@@ -242,6 +254,11 @@ class _Connection:
             message = await self.inbound.get()
             if message["type"] == "websocket.disconnect":
                 return None
+            if message["type"] == "voicebox.rate_limited":
+                await self.emit(
+                    error_event("rate_limit_exceeded", message["detail"], retry_after_s=message["retry_after_s"])
+                )
+                return _End("rate_limit_exceeded", 1013)
             self.last_message = asyncio.get_running_loop().time()
             text = message.get("text")
             binary = message.get("bytes")

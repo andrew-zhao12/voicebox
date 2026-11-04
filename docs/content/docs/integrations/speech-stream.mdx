@@ -56,6 +56,10 @@ A request permits 100 entries, keys up to 128 characters, spoken values up to 25
 
 The socket bounds messages at 64 KiB, combined buffered/pending text at 10,000 characters, outstanding flushes at four and unique flushes at 1,000 per session. Each accepted flush costs one `inference` request; generated text counts against `tts_chars`. Queue, voice ownership and per-key limits are shared with HTTP speech.
 
+Every incoming text or binary message also counts against the key's `websocket_events` budget, including malformed JSON and control commands. The client default is 12,000/minute (200/second), with a two-second burst of 400 messages. This budget is shared with the key's other speech and transcription sockets on this server process; reopening a socket does not reset it. Increase the per-key allowance for concurrent callers. See [API key rate limits](/overview/api-keys#rate-limits).
+
+An event-budget rejection emits `error.code="rate_limit_exceeded"` with `error.retry_after_s`, cancels outstanding flushes and closes with code `1013` and reason `rate_limit_exceeded`. Wait before reconnecting; accepted audio may already have played, so do not automatically replay an interrupted flush. Other per-flush quota errors remain recoverable within the open session.
+
 `VOICEBOX_SPEECH_MAX_SESSIONS` defaults to four speech sockets per process. A key's `max_realtime_sessions` is shared across speech and transcription sockets. `VOICEBOX_SPEECH_IDLE_S` defaults to 60 seconds without work or messages, and `VOICEBOX_SPEECH_MAX_SESSION_S` to 1,800 seconds total. Inbound and outbound queues are bounded; a stalled receiver is disconnected.
 
 ```bash

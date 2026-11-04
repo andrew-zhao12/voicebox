@@ -2,6 +2,8 @@
 
 import io
 import math
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 
 import pytest
 from starlette.testclient import TestClient
@@ -71,6 +73,104 @@ def test_sweep_drops_idle_buckets_and_caps_the_table():
     now[0] += 11
     limiter.sweep()
     assert limiter._buckets == {}
+
+
+def event_principal(key_id="app", limit=60):
+    return Principal(
+        key_id,
+        "client",
+        "header",
+        KeyLimits.defaults_for("client").merged({"websocket_events": limit}),
+    )
+
+
+def test_event_budget_has_two_second_burst_and_rejections_do_not_consume_refill():
+    now = [0.0]
+    limiter = RateLimiter(clock=lambda: now[0])
+    principal = event_principal()
+    assert limiter.charge_principal(principal, "websocket_events").remaining == 1
+    assert limiter.charge_principal(principal, "websocket_events").remaining == 0
+    for _ in range(10):
+        denied = limiter.charge_principal(principal, "websocket_events")
+        assert not denied.allowed
+        assert denied.retry_after_s == 1
+    now[0] = 0.5
+    assert not limiter.charge_principal(principal, "websocket_events").allowed
+    now[0] = 1.0
+    assert limiter.charge_principal(principal, "websocket_events").allowed
+    assert not limiter.charge_principal(principal, "websocket_events").allowed
+    now[0] = 100
+    assert limiter.charge_principal(principal, "websocket_events").remaining == 1  # no unlimited idle credit
+
+
+def test_event_budget_is_shared_by_key_and_independent_of_other_quotas():
+    limiter = RateLimiter(clock=lambda: 0)
+    principal = event_principal(limit=30)
+    assert limiter.charge_principal(principal, "websocket_events").allowed
+    same_key_token = replace(principal, via="token")
+    assert not limiter.charge_principal(same_key_token, "websocket_events").allowed
+    assert limiter.charge_principal(event_principal("another", 30), "websocket_events").allowed
+    for dimension in ("requests", "inference", "uploads_bytes", "tts_chars"):
+        assert limiter.charge_principal(principal, dimension).allowed
+
+
+def test_event_table_never_evicts_depleted_budgets_under_identity_or_http_churn():
+    now = [0.0]
+    limiter = RateLimiter(clock=lambda: now[0], idle_s=0.1, max_buckets=2)
+    for key in ("one", "two"):
+        assert limiter.charge_principal(event_principal(key, 30), "websocket_events").allowed
+    for index in range(20):
+        assert not limiter.charge_principal(event_principal(f"new-{index}", 30), "websocket_events").allowed
+        limiter.charge(f"ip-{index}", limit=1)
+    now[0] = 1
+    limiter.sweep()
+    assert len(limiter._event_buckets) == 2  # ordinary idle expiry cannot reset these buckets
+    assert not limiter.charge_principal(event_principal("one", 30), "websocket_events").allowed
+    now[0] = 2
+    limiter.sweep()
+    assert limiter._event_buckets == {}
+    assert limiter.charge_principal(event_principal("new", 30), "websocket_events").allowed
+
+
+def test_event_charge_is_atomic_across_threads():
+    limiter = RateLimiter(clock=lambda: 0)
+    principal = event_principal(limit=600)  # burst20, with no clock refill
+
+    def charge(_):
+        try:
+            limiter.charge_or_raise(principal, "websocket_events")
+            return True
+        except RateLimited:
+            return False
+
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        outcomes = list(pool.map(charge, range(200)))
+    assert sum(outcomes) == 20
+    assert len(limiter._event_buckets) == 1
+
+
+def test_event_defaults_allow_continuous_audio_and_tokens_without_unbounded_burst():
+    now = [0.0]
+    limiter = RateLimiter(clock=lambda: now[0])
+    principal = event_principal(limit=12_000)
+    # 100 audio packets plus100 token/control messages per second for one minute.
+    for frame in range(6000):
+        now[0] = frame / 100
+        assert limiter.charge_principal(principal, "websocket_events").allowed
+        assert limiter.charge_principal(principal, "websocket_events").allowed
+    remaining = 0
+    while limiter.charge_principal(principal, "websocket_events").allowed:
+        remaining += 1
+    assert remaining <= 400
+
+
+@pytest.mark.parametrize("limit", [None, 0, 1])
+def test_event_unlimited_zero_and_small_rate_overrides(limit):
+    limiter = RateLimiter(clock=lambda: 0)
+    principal = event_principal(limit=limit)
+    assert limiter.charge_principal(principal, "websocket_events").allowed is (limit != 0)
+    assert limiter.charge_principal(principal, "websocket_events").allowed is (limit is None)
+    assert RateLimiter(enabled=False).charge_principal(principal, "websocket_events").allowed
 
 
 @pytest.fixture

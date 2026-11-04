@@ -20,9 +20,12 @@ from starlette.websockets import WebSocketDisconnect
 
 from backend import lifecycle
 from backend.auth.install import install_security
+from backend.auth.principal import KeyLimits, Principal
+from backend.auth.ratelimit import RateLimiter
 from backend.auth.settings import SecuritySettings
-from backend.routes import realtime
-from backend.services import realtime_stt as rt
+from backend.observability import metrics
+from backend.routes import realtime, speech_stream
+from backend.services import live_sessions, realtime_stt as rt
 from backend.utils.encode import linear_to_ulaw
 
 RATE = 16000
@@ -516,6 +519,7 @@ def test_env_caps():
 
 
 async def test_reader_backpressure_preserves_audio_and_disconnect_order(monkeypatch):
+    monkeypatch.setattr(realtime, "charge", lambda *_args: None)
     monkeypatch.setattr(realtime, "MAX_INBOUND_MESSAGES", 2)
     messages = [
         *({"type": "websocket.receive", "bytes": bytes([i])} for i in range(3)),
@@ -540,6 +544,7 @@ async def test_reader_backpressure_preserves_audio_and_disconnect_order(monkeypa
 
 @pytest.mark.parametrize("failed_receive", [False, True])
 async def test_reader_cancellation_does_not_wait_for_full_queue(monkeypatch, failed_receive):
+    monkeypatch.setattr(realtime, "charge", lambda *_args: None)
     monkeypatch.setattr(realtime, "MAX_INBOUND_MESSAGES", 2)
     audio = {"type": "websocket.receive", "bytes": b"\x00\x00"}
     last = RuntimeError("connection lost") if failed_receive else audio
@@ -558,3 +563,129 @@ async def test_reader_cancellation_does_not_wait_for_full_queue(monkeypatch, fai
     finally:
         reader.cancel()
         await asyncio.gather(reader, return_exceptions=True)
+
+
+@pytest.mark.parametrize("speech", [False, True])
+async def test_event_flood_stops_reading_before_rejected_message_is_parsed(monkeypatch, speech):
+    principal = Principal(
+        "flood", "client", "header", KeyLimits.defaults_for("client").merged({"websocket_events": 60})
+    )
+    limiter = RateLimiter(clock=lambda: 0)
+    route = speech_stream if speech else realtime
+    monkeypatch.setattr(route, "charge", lambda dimension: limiter.charge_or_raise(principal, dimension))
+    socket = SimpleNamespace(receive=AsyncMock(return_value={"type": "websocket.receive", "text": "{"}))
+    connection = (
+        speech_stream._Connection(socket, principal)
+        if speech
+        else realtime._Connection(socket, rt.TranscriptionSession(rt.SessionConfig()))
+    )
+    await asyncio.wait_for(connection.reader(), timeout=1)
+    assert socket.receive.await_count == 3  # two accepted malformed messages, one rejection, no further reads
+    assert connection.inbound.qsize() == 3
+    assert [connection.inbound.get_nowait()["type"] for _ in range(3)] == [
+        "websocket.receive",
+        "websocket.receive",
+        "voicebox.rate_limited",
+    ]
+
+
+@pytest.mark.parametrize("path", [VOICEBOX_URL, GA_URL, "/v1/audio/speech/stream"])
+def test_malformed_flood_has_bounded_errors_retry_close_and_session_cleanup(api, path):
+    api.client.app.include_router(speech_stream.router)
+    _, key = api.runtime.keystore.create("flood", "client", {"websocket_events": 60})
+    api.runtime.limiter = RateLimiter(clock=lambda: 0)
+    before = (
+        (metrics.REGISTRY.get_sample_value("voicebox_rate_limited_total", {"dimension": "websocket_events"}) or 0)
+        if metrics.ENABLED
+        else 0
+    )
+    with api.client.websocket_connect(path, headers=bearer(key)) as socket:
+        socket.receive_json()
+        for _ in range(3):
+            socket.send_text("{")
+        events, code, reason = until_closed(socket)
+    assert code == 1013
+    assert reason.startswith("rate_limit_exceeded")
+    assert [event["error"]["code"] for event in events if event["type"] == "error"] == ["invalid_json"] * 2 + (
+        [] if path == GA_URL else ["rate_limit_exceeded"]
+    )
+    if path == GA_URL:
+        assert reason == "rate_limit_exceeded; retry_after_s=1"
+    else:
+        limited = [event for event in events if event.get("error", {}).get("code") == "rate_limit_exceeded"]
+        assert limited[0]["error"]["retry_after_s"] == 1
+    assert api.calls == []
+    assert live_sessions.open_for_key("flood") == 0
+    if metrics.ENABLED:
+        assert (
+            metrics.REGISTRY.get_sample_value("voicebox_rate_limited_total", {"dimension": "websocket_events"})
+            == before + 1
+        )
+
+
+def test_event_budget_spans_tts_stt_reconnects_and_media_tokens_but_isolates_keys(api):
+    api.client.app.include_router(speech_stream.router)
+    _, key = api.runtime.keystore.create("shared", "client", {"websocket_events": 90, "max_realtime_sessions": 4})
+    _, other_key = api.runtime.keystore.create("other", "client", {"websocket_events": 90})
+    now = [0.0]
+    api.runtime.limiter = RateLimiter(clock=lambda: now[0])
+    token = api.client.post("/auth/media-token", headers=bearer(key)).json()["token"]
+    with api.client.websocket_connect(f"/v1/audio/speech/stream?token={token}") as tts:
+        tts.receive_json()
+        with api.client.websocket_connect(VOICEBOX_URL, headers=bearer(key)) as stt:
+            stt.receive_json()
+            tts.send_json({"type": "session.update", "session": {}})
+            assert tts.receive_json()["type"] == "session.updated"
+            stt.send_json(MANUAL)
+            assert stt.receive_json()["type"] == "transcription_session.updated"
+            tts.send_text("{")
+            assert tts.receive_json()["error"]["code"] == "invalid_json"
+            stt.send_bytes(bytes(320))
+            assert until_closed(stt)[1] == 1013
+        tts.send_json({"type": "session.update", "session": {}})
+        assert until_closed(tts)[1] == 1013
+    assert not any(bucket.endswith(":uploads_bytes") for bucket in api.runtime.limiter._buckets)
+    assert live_sessions.open_for_key("shared") == 0
+
+    with api.client.websocket_connect(GA_URL, headers=bearer(key)) as socket:
+        socket.receive_json()
+        socket.send_json(MANUAL)
+        assert until_closed(socket)[1] == 1013
+    with api.client.websocket_connect(VOICEBOX_URL, headers=bearer(other_key)) as socket:
+        socket.receive_json()
+        socket.send_json(MANUAL)
+        assert socket.receive_json()["type"] == "transcription_session.updated"
+    now[0] = 1
+    with api.client.websocket_connect(VOICEBOX_URL, headers=bearer(key)) as socket:
+        socket.receive_json()
+        socket.send_json(MANUAL)
+        assert socket.receive_json()["type"] == "transcription_session.updated"
+    assert live_sessions.open_for_key("shared") == 0
+
+
+def test_default_event_budget_allows_continuous_pcm_and_incremental_text(api):
+    api.client.app.include_router(speech_stream.router)
+    _, key = api.runtime.keystore.create("normal", "client")
+    now = [0.0]
+    api.runtime.limiter = RateLimiter(clock=lambda: now[0])
+    with api.client.websocket_connect("/v1/audio/speech/stream", headers=bearer(key)) as tts:
+        tts.receive_json()
+        with api.client.websocket_connect(VOICEBOX_URL, headers=bearer(key)) as stt:
+            stt.receive_json()
+            stt.send_json(MANUAL)
+            assert stt.receive_json()["type"] == "transcription_session.updated"
+            for _ in range(6):
+                for _ in range(100):
+                    stt.send_bytes(bytes(640))  # 20 ms of 16 kHz PCM
+                    tts.send_json({"type": "input_text.append", "text": "word "})
+                    assert tts.receive_json()["type"] == "input_text.accepted"
+                stt.send_json(MANUAL)  # acknowledgment confirms the preceding audio was processed
+                assert stt.receive_json()["type"] == "transcription_session.updated"
+                now[0] += 2
+            stt.send_json({"type": "input_audio_buffer.commit"})
+            completed = collect(stt, rt.COMPLETED_EVENT)[-1]
+            assert completed["usage"]["seconds"] == 12
+        tts.send_json({"type": "session.close"})
+        assert until_closed(tts)[1] == 1000
+    assert api.calls == [("call", 12.0)]
+    assert live_sessions.open_for_key("normal") == 0

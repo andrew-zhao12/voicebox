@@ -176,6 +176,7 @@ class _End:
     close_code: int
     kind: str = "invalid_request_error"
     flush: bool = False  # deliver the pending finals before closing
+    retry_after_s: int | None = None
 
     def announced(self, dialect: rt.Dialect) -> bool:
         """Whether an ``error`` event precedes the close.
@@ -189,7 +190,15 @@ class _End:
         return dialect == "voicebox" or self.close_code == CLOSE_POLICY
 
     def event(self) -> dict:
-        return rt.error_event(self.code, self.message, kind=self.kind)
+        event = rt.error_event(self.code, self.message, kind=self.kind)
+        if self.retry_after_s is not None:
+            event["error"]["retry_after_s"] = self.retry_after_s
+        return event
+
+    def close_reason(self) -> str:
+        if self.retry_after_s is not None:
+            return f"{self.code}; retry_after_s={self.retry_after_s}"
+        return self.code
 
 
 def _shutting_down() -> _End:
@@ -250,9 +259,19 @@ class _Connection:
         try:
             while True:
                 message = await self.websocket.receive()
+                if message["type"] == "websocket.receive":
+                    charge("websocket_events")
                 await self.inbound.put(message)
                 if message["type"] == "websocket.disconnect":
                     return
+        except RateLimited as exc:
+            await self.inbound.put(
+                {
+                    "type": "voicebox.rate_limited",
+                    "detail": str(exc.detail),
+                    "retry_after_s": exc.decision.retry_after_s,
+                }
+            )
         except Exception:
             logger.debug("Live transcription socket read failed", exc_info=True)
             await self.inbound.put({"type": "websocket.disconnect", "code": 1006})
@@ -282,6 +301,14 @@ class _Connection:
             deadline = loop.time() + idle_s
             if message["type"] == "websocket.disconnect":
                 return None
+            if message["type"] == "voicebox.rate_limited":
+                return _End(
+                    "rate_limit_exceeded",
+                    message["detail"],
+                    CLOSE_TRY_LATER,
+                    "rate_limit_error",
+                    retry_after_s=message["retry_after_s"],
+                )
             text = message.get("text")
             data = message.get("bytes")
             if (text is not None and len(text) > MAX_MESSAGE_BYTES) or (
@@ -450,7 +477,7 @@ def _admit(principal: Principal, model: str | None) -> _End | None:
 async def _refuse(websocket: WebSocket, dialect: rt.Dialect, end: _End) -> None:
     if end.announced(dialect):
         await websocket.send_json(end.event())
-    await websocket.close(code=end.close_code, reason=end.code)
+    await websocket.close(code=end.close_code, reason=end.close_reason())
 
 
 async def _serve(websocket: WebSocket, dialect: rt.Dialect) -> None:
@@ -504,7 +531,7 @@ async def _serve(websocket: WebSocket, dialect: rt.Dialect) -> None:
             await asyncio.wait_for(sender, timeout=5)
         if end is not None:
             with contextlib.suppress(Exception):
-                await websocket.close(code=end.close_code, reason=end.code)
+                await websocket.close(code=end.close_code, reason=end.close_reason())
         live_sessions.release("transcription", principal.key_id)
         metrics.REALTIME_SESSIONS.set(open_sessions())
 

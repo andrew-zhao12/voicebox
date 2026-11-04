@@ -38,6 +38,8 @@ CLOSE_REASONS = frozenset(
 
 def close_reason(value: str | None, *, fallback: str = "other") -> str:
     """Map server reasons to a finite vocabulary, never retaining arbitrary peer text."""
+    if value is not None:
+        value = value.partition(";")[0]
     return value if value in CLOSE_REASONS else fallback
 
 

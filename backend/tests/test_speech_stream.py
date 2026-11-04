@@ -553,6 +553,32 @@ async def test_cancelled_and_failed_flushes_have_distinct_terminal_metrics(engin
     assert metric("voicebox_speech_pending_flushes") == pending
 
 
+async def test_event_limit_closes_socket_and_cancels_active_speech(engine, monkeypatch):
+    principal = replace(CLIENT, limits=replace(CLIENT.limits, websocket_events=90))
+    limiter = RateLimiter(clock=lambda: 0)
+    monkeypatch.setattr(route, "get_principal", lambda: principal)
+    monkeypatch.setattr(route, "charge", lambda dimension: limiter.charge_or_raise(principal, dimension))
+    engine.gate.clear()
+    socket, task = await connect()
+    submit(socket, "This pending speech is cancelled by the event quota.", "limited")
+    await eventually(lambda: bool(engine.calls))
+    socket.send("unknown")
+    await socket.until("error")
+    socket.send("session.update", session={})
+    events = await socket.until("close")
+    await asyncio.wait_for(task, 2)
+    assert events[-1] == {"type": "close", "code": 1013, "reason": "rate_limit_exceeded"}
+    errors = [event["error"] for event in events if event["type"] == "error"]
+    assert len(errors) == 1
+    assert errors[0]["code"] == "rate_limit_exceeded"
+    assert errors[0]["retry_after_s"] == 1
+    assert {"type": "audio.cancelled", "flush_id": "limited"} in events
+    assert live_sessions.open_for_key(principal.key_id) == 0
+    assert task_queue.pending_count() == 1  # an in-flight engine keeps its slot until it returns
+    engine.gate.set()
+    await eventually(lambda: task_queue.pending_count() == 0)
+
+
 @pytest.mark.skipif(not metrics.ENABLED, reason="prometheus_client not installed")
 async def test_inbound_queue_backpressure_and_unknown_errors_have_fixed_labels():
     connection = route._Connection(Socket(), CLIENT)

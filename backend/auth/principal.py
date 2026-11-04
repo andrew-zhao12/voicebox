@@ -21,6 +21,7 @@ LIMIT_FIELDS = (
     "inference",
     "uploads_bytes",
     "tts_chars",
+    "websocket_events",
     "max_pending_jobs",
     "max_voices",
     "max_realtime_sessions",
@@ -38,6 +39,7 @@ class KeyLimits:
     max_pending_jobs: int | None
     max_voices: int | None = None
     max_realtime_sessions: int | None = None
+    websocket_events: int | None = 12_000
 
     @classmethod
     def defaults_for(cls, role: str) -> KeyLimits:
@@ -50,6 +52,7 @@ class KeyLimits:
                 max_pending_jobs=None,
                 max_voices=None,
                 max_realtime_sessions=None,
+                websocket_events=120_000,
             )
         if role == "client":
             return cls(
@@ -69,6 +72,7 @@ class KeyLimits:
             max_pending_jobs=0,
             max_voices=0,
             max_realtime_sessions=0,
+            websocket_events=0,
         )
 
     def merged(self, overrides: Mapping[str, int | None] | None) -> KeyLimits:

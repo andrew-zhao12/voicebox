@@ -1,14 +1,15 @@
 """In-memory token buckets keyed by API key or client IP.
 
 The backend is one process by construction (in-process generation queue,
-model singletons), so a local dict is the right store.  Capacity equals the
-per-minute limit and refills continuously at ``limit / 60`` per second.
+model singletons), so a local dict is the right store. Buckets refill at
+``limit / 60`` per second; WebSocket events use a smaller two-second burst.
 """
 
 from __future__ import annotations
 
 import logging
 import math
+import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable
@@ -41,6 +42,8 @@ ALLOW_UNLIMITED = Decision(allowed=True, limit=None, remaining=0, reset_s=0, ret
 class _Bucket:
     tokens: float
     updated: float
+    capacity: float
+    refill: float
 
 
 class RateLimited(HTTPException):
@@ -68,29 +71,47 @@ class RateLimiter:
         self.enabled = enabled
         self._clock = clock
         self._idle_s = idle_s
-        self._max_buckets = max_buckets
+        self._max_buckets = max(1, max_buckets)
         self._buckets: OrderedDict[str, _Bucket] = OrderedDict()
+        self._event_buckets: dict[str, _Bucket] = {}
+        self._lock = threading.RLock()
         self._charges = 0
         self._oversize_logged: set[str] = set()
 
-    def charge(self, bucket_key: str, *, limit: int | None, cost: float = 1.0) -> Decision:
-        """Take ``cost`` tokens from ``bucket_key`` whose capacity is ``limit`` per minute."""
+    def charge(self, bucket_key: str, *, limit: int | None, cost: float = 1.0, burst: int | None = None) -> Decision:
+        """Take tokens at ``limit`` per minute, optionally bounding the burst separately."""
+        with self._lock:
+            return self._charge(bucket_key, limit=limit, cost=cost, burst=burst)
+
+    def _charge(self, bucket_key: str, *, limit: int | None, cost: float, burst: int | None) -> Decision:
         if not self.enabled or limit is None:
             return ALLOW_UNLIMITED
         if limit <= 0:
             return Decision(allowed=False, limit=limit, remaining=0, reset_s=60, retry_after_s=60)
 
-        capacity = float(limit)
-        refill = capacity / 60.0
+        capacity = float(limit if burst is None else max(1, burst))
+        refill = limit / 60.0
         now = self._clock()
-        bucket = self._buckets.get(bucket_key)
+        buckets = self._buckets if burst is None else self._event_buckets
+        bucket = buckets.get(bucket_key)
         if bucket is None:
-            bucket = _Bucket(tokens=capacity, updated=now)
-            self._buckets[bucket_key] = bucket
+            if burst is not None and len(buckets) >= self._max_buckets:
+                self._sweep_events(now)
+                if len(buckets) >= self._max_buckets:
+                    # Evicting a depleted bucket would grant that key a fresh burst.
+                    # Refuse new identities until a fully refilled slot is reusable.
+                    retry = min((b.capacity - b.tokens) / b.refill - (now - b.updated) for b in buckets.values())
+                    retry_s = max(1, math.ceil(retry))
+                    return Decision(False, limit, 0, retry_s, retry_s)
+            bucket = _Bucket(tokens=capacity, updated=now, capacity=capacity, refill=refill)
+            buckets[bucket_key] = bucket
         else:
-            bucket.tokens = min(capacity, bucket.tokens + (now - bucket.updated) * refill)
+            bucket.tokens = min(capacity, bucket.tokens + max(0, now - bucket.updated) * refill)
             bucket.updated = now
-            self._buckets.move_to_end(bucket_key)
+            bucket.capacity = capacity
+            bucket.refill = refill
+            if burst is None:
+                self._buckets.move_to_end(bucket_key)
 
         if cost > capacity:
             if bucket_key not in self._oversize_logged:
@@ -120,7 +141,8 @@ class RateLimiter:
 
     def charge_principal(self, principal: Principal, dimension: str, cost: float = 1.0) -> Decision:
         limit = getattr(principal.limits, dimension)
-        return self.charge(f"key:{principal.key_id}:{dimension}", limit=limit, cost=cost)
+        burst = max(1, math.ceil(limit / 30)) if dimension == "websocket_events" and limit is not None else None
+        return self.charge(f"key:{principal.key_id}:{dimension}", limit=limit, cost=cost, burst=burst)
 
     def charge_or_raise(self, principal: Principal, dimension: str, cost: float = 1.0) -> Decision:
         decision = self.charge_principal(principal, dimension, cost)
@@ -149,10 +171,23 @@ class RateLimiter:
         return headers
 
     def sweep(self) -> None:
-        """Drop buckets idle for longer than ``idle_s`` and enforce the size cap (LRU)."""
-        now = self._clock()
-        stale = [key for key, bucket in self._buckets.items() if now - bucket.updated > self._idle_s]
-        for key in stale:
-            del self._buckets[key]
-        while len(self._buckets) > self._max_buckets:
-            self._buckets.popitem(last=False)
+        """Expire ordinary LRU buckets and reclaim fully refilled event budgets."""
+        with self._lock:
+            now = self._clock()
+            stale = [key for key, bucket in self._buckets.items() if now - bucket.updated > self._idle_s]
+            for key in stale:
+                del self._buckets[key]
+            while len(self._buckets) > self._max_buckets:
+                self._buckets.popitem(last=False)
+            self._oversize_logged.intersection_update(self._buckets)
+            self._sweep_events(now)
+
+    def _sweep_events(self, now: float) -> None:
+        # A refilled event bucket can be forgotten without changing its allowance.
+        ready = [
+            key
+            for key, bucket in self._event_buckets.items()
+            if bucket.tokens + max(0, now - bucket.updated) * bucket.refill >= bucket.capacity
+        ]
+        for key in ready:
+            del self._event_buckets[key]
