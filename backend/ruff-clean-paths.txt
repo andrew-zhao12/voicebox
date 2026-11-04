@@ -106,3 +106,10 @@ backend/routes/speech_settings.py
 backend/tests/test_speech_settings.py
 backend/tests/test_speech_settings_routes.py
 scripts/run_speech_reliability.py
+scripts/check_monitoring.py
+integrations/speech_test_support.py
+scripts/speech_benchmark_compare.py
+scripts/speech_benchmark_metrics.py
+scripts/prepare_speech_fixtures.py
+backend/tests/test_speech_benchmark_compare.py
+backend/tests/test_speech_fixtures.py
