@@ -1,0 +1,14 @@
+{
+  "dataset": "Mini LibriSpeech dev-clean-2 (OpenSLR SLR31)",
+  "publisher_page": "https://www.openslr.org/31/",
+  "parent_dataset_page": "https://www.openslr.org/12/",
+  "archive_url": "https://openslr.trmal.net/resources/31/dev-clean-2.tar.gz",
+  "archive_bytes": 126046265,
+  "archive_sha256": "176ec501490eced2d6c1f89f4f0ddc7dfe799e649e5322f8ba49fe3ff50c8012",
+  "publisher_md5_url": "https://openslr.trmal.net/resources/31/md5sum.txt",
+  "publisher_md5": "6d7ab67ac6a1d2c993d050e16d61080d",
+  "license": "CC-BY-4.0",
+  "license_url": "https://creativecommons.org/licenses/by/4.0/",
+  "attribution": "LibriSpeech: Vassil Panayotov, Guoguo Chen, Daniel Povey and Sanjeev Khudanpur; read audio derived from LibriVox. Mini LibriSpeech subset published by OpenSLR.",
+  "scope": "English read audiobooks; a small regression fixture, not conversational, demographic, multilingual, or production accuracy coverage."
+}

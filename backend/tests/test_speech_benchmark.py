@@ -11,7 +11,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from scripts import speech_benchmark as benchmark
+from scripts import speech_benchmark as benchmark, speech_benchmark_compare as comparison
 
 
 def write_wav(path: Path, *, samples: int = 1600, width: int = 2) -> None:
@@ -144,6 +144,51 @@ def test_normalization_and_weighted_accuracy():
     assert benchmark.normalized("\uff26\uff4f\uff4f—BAR") == "foo bar"
     assert benchmark.percentile([1, 2], 0.95) == 2
     assert benchmark.percentile([], 0.95) is None
+
+
+def test_comparison_consumes_real_benchmark_report_and_metadata(tmp_path, stub_server):
+    url, _ = stub_server
+    path = make_manifest(tmp_path)
+    metadata = {
+        "inference": {
+            "model_revisions": {"whisper-base": "test revision", "stub": "test revision"},
+            "runtime": {"test": "local HTTP protocol stub"},
+            "speech_settings": {},
+            "voices": {"test": "test voice revision"},
+        },
+        "measurement": {"hardware": "test", "replica": "test", "network": "loopback", "limits": "test"},
+    }
+    metadata_path = tmp_path / "metadata.json"
+    metadata_path.write_text(json.dumps(metadata))
+    args = benchmark.parse_args(
+        [
+            str(path),
+            "--url",
+            url,
+            "--output",
+            str(tmp_path / "output"),
+            "--comparison-metadata",
+            str(metadata_path),
+            "--stt-models",
+            "whisper-base",
+            "--concurrency",
+            "1,2",
+            "--repeats",
+            "2",
+            "--warmup",
+            "1",
+        ]
+    )
+    report = asyncio.run(benchmark.run(args, benchmark.load_manifest(path), key="test", admin_key=None))
+    assert report["comparison_metadata"] == metadata
+    policy = {
+        **dict.fromkeys(comparison.QUALITY_LIMITS, 1),
+        **dict.fromkeys(comparison.ERROR_LIMITS, 0),
+        "minimum_requests_per_group": 2,
+        **{name + "_ratio_max": 1 for name in comparison.LATENCY_METRICS},
+        **{name + "_ratio_min": 1 for name in comparison.CAPACITY_METRICS},
+    }
+    assert comparison.compare(report, json.loads(json.dumps(report)), policy)["pass"]
 
 
 def test_manifest_labels_and_hashes_are_reproducible(tmp_path):

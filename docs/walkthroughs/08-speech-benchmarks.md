@@ -44,6 +44,26 @@ was recorded from a human.
 Delete the synthetic control if you do not need it. Real and synthetic STT results
 are always reported separately. TTS output is always labeled synthetic.
 
+For a reproducible public English starter fixture, the optional
+[`prepare_speech_fixtures.py`](../../scripts/prepare_speech_fixtures.py) command
+selects 12 complete human audiobook clips from six Mini LibriSpeech speaker IDs.
+It uses exact publisher transcripts and creates separate clean, derived 8 kHz
+phone-bandwidth and seeded synthetic-noise manifests. OpenSLR identifies the
+[Mini LibriSpeech resource](https://www.openslr.org/31/) as CC BY 4.0 regression-test
+data. The download is about 126 MB; no audio is bundled in this repository.
+
+```sh
+python3 scripts/prepare_speech_fixtures.py --output /tmp/voicebox-english
+```
+
+Python 3.12 and FFmpeg are required; no model inference occurs. Preparation pins
+source checksums, rejects unsafe archive members, and writes attribution,
+per-file checksums and transformation provenance. These transformed versions do
+not add speakers or model real environmental noise. Use each manifest separately.
+See the [fixture README](../../examples/speech-benchmarks/README.md) for download
+bounds, reuse, selection, license and reproducibility details. This is a small
+English read-speech regression set, not representative multilingual coverage.
+
 Each `tts` entry needs an `id`, `model`, `voice`, and `text`. Choose voices supported
 by that model; for example, the supplied `af_heart` preset belongs to Kokoro.
 For a cloning engine, use a compatible profile name or ID already on the server.
@@ -213,9 +233,12 @@ and a representative multi-call workload on the target hardware.
 ## 7. Verify the benchmark itself
 
 ```sh
-backend/venv/bin/python -m pytest backend/tests/test_speech_benchmark.py -q
+backend/venv/bin/python -m pytest backend/tests/test_speech_benchmark.py \
+  backend/tests/test_speech_benchmark_compare.py backend/tests/test_speech_fixtures.py -q
 backend/venv/bin/ruff check --config backend/pyproject.toml \
-  scripts/speech_benchmark.py backend/tests/test_speech_benchmark.py
+  scripts/speech_benchmark.py scripts/speech_benchmark_compare.py \
+  scripts/prepare_speech_fixtures.py backend/tests/test_speech_benchmark*.py \
+  backend/tests/test_speech_fixtures.py
 ```
 
 These tests run without torch or downloaded models. Their local HTTP stub covers
@@ -223,3 +246,59 @@ real/synthetic grouping, weighted accuracy, bounded concurrency, PCM timing,
 429/503 failures, interrupted transfers, cancellation before/after headers,
 allocator/model observations, artifact writing and credential isolation. Stub
 measurements validate code behavior and are not speech-quality or hardware data.
+
+## 8. Gate a candidate against a compatible baseline
+
+Fill in a local copy of
+[`comparison-metadata.example.json`](../../examples/speech-benchmarks/comparison-metadata.example.json)
+with verified model revisions, runtime/precision, effective speech defaults and
+voice profile/preset revisions. Also describe the hardware, replica/worker/thread
+settings, network path and API limits. The script records these declarations; it
+cannot verify hidden remote configuration. Keep secrets out of metadata.
+
+Record baseline and candidate with the same prepared corpus and workload options:
+
+```sh
+backend/venv/bin/python scripts/speech_benchmark.py /tmp/voicebox-english/clean.json \
+  --output /tmp/bench-baseline --server-label 'baseline application revision' \
+  --comparison-metadata /path/to/comparison-metadata.json \
+  --stt-models whisper-base --concurrency 1,2 --repeats 3 --warmup 1
+
+# Repeat the same command against the candidate server with a new output directory.
+# Retain its application revision separately in --server-label.
+backend/venv/bin/python scripts/speech_benchmark_compare.py \
+  /tmp/bench-baseline/report.json /tmp/bench-candidate/report.json \
+  --thresholds examples/speech-benchmarks/thresholds.example.json \
+  --json-output /tmp/bench-comparison.json
+```
+
+The comparison prints each gate and writes readable JSON evidence when requested.
+Exit status is **0** for pass, **1** for a measured regression, and **2** for invalid
+or incompatible inputs. The evidence file must not already exist. Configure
+thresholds explicitly; the example is illustrative and is not a production SLO.
+The gate checks absolute WER/CER and allowed increases, error rate and allowed
+increase, p95 request/first-audio/RTF ratios, and throughput ratios. STT has no
+first-audio metric; TTS has no speech-quality score in this HTTP benchmark.
+
+Compatibility requires matching corpus/reference/audio hashes, case coverage,
+models/voices, inference metadata, workload settings and metric definitions.
+Timing/capacity gates additionally require equal measurement metadata and client
+Python/platform/httpx identity. Absolute local audio paths and server URLs may
+change. Missing/duplicate observations or groups, failed/missing warmups, absent
+required metrics, nonfinite numbers and summaries inconsistent with their
+request rows are invalid. A group with no successes cannot supply usable timing
+or accuracy evidence and is invalid. Failed measured requests are counted in the
+error gates; accuracy and latency describe successes only. Keep error thresholds
+at zero when using accuracy gates to avoid comparing different successful subsets.
+
+Use explicit `--quality-only` to compare STT accuracy and request errors when
+hardware/client conditions differ or measurement metadata is absent. Inference
+metadata, corpus, workload and metric definitions must still match. This mode
+does not run timing/capacity gates; for TTS-only reports it checks errors only.
+It is never selected automatically. Existing reports without inference metadata
+remain readable but require a newly recorded baseline for these strict gates.
+
+These checks detect configured regressions, not statistical significance. Repeat
+runs on a dedicated replica to estimate variability before choosing tight ratios.
+Cancellation and sampled GPU metrics remain separate diagnostics and are not
+silently treated as regression-gate evidence.

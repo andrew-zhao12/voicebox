@@ -1,0 +1,26 @@
+{
+  "inference": {
+    "model_revisions": {
+      "whisper-base": null,
+      "kokoro": null
+    },
+    "runtime": {
+      "stt": null,
+      "tts": null
+    },
+    "speech_settings": {
+      "stt_prompt": "",
+      "stt_hotwords": [],
+      "pronunciation_replacements": {}
+    },
+    "voices": {
+      "af_heart": null
+    }
+  },
+  "measurement": {
+    "hardware": null,
+    "replica": null,
+    "network": null,
+    "limits": null
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "wer_max": 0.2,
+  "wer_increase_max": 0.02,
+  "cer_max": 0.1,
+  "cer_increase_max": 0.01,
+  "error_rate_max": 0,
+  "error_rate_increase_max": 0,
+  "minimum_requests_per_group": 10,
+  "latency_s_p95_ratio_max": 1.2,
+  "first_audio_s_p95_ratio_max": 1.2,
+  "rtf_p95_ratio_max": 1.2,
+  "audio_per_wall_x_ratio_min": 0.9,
+  "successful_requests_per_s_ratio_min": 0.9
+}

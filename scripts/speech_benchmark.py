@@ -24,6 +24,11 @@ from urllib.parse import urlsplit
 
 import httpx
 
+if __package__:
+    from .speech_benchmark_compare import load_json, validate_metadata
+else:
+    from speech_benchmark_compare import load_json, validate_metadata
+
 PCM_RATE = 24000
 METRIC_NAMES = {
     "voicebox_gpu_memory_bytes",
@@ -102,6 +107,13 @@ def load_manifest(path: Path, max_audio_bytes: int = 32 * 1024**2) -> dict:
             if not normalized(text):
                 raise ValueError(f"{case_id}.text must contain words or numbers")
             case = {"id": case_id, "text": text}
+            for field in ("condition", "speaker_id"):
+                if field in item:
+                    case[field] = required_string(item[field], f"{case_id}.{field}")
+            if "provenance" in item:
+                if not isinstance(item["provenance"], dict) or len(json.dumps(item["provenance"])) > 65536:
+                    raise ValueError(f"{case_id}.provenance must be a bounded JSON object")
+                case["provenance"] = item["provenance"]
             if kind == "audio":
                 source = item.get("source")
                 if source not in {"real", "synthetic"}:
@@ -463,6 +475,7 @@ async def run(args: argparse.Namespace, manifest: dict, *, key: str, admin_key: 
         "server_url": args.url,
         "server_label": args.server_label,
         "client": {"python": platform.python_version(), "platform": platform.platform(), "httpx": httpx.__version__},
+        "comparison_metadata": getattr(args, "comparison_metadata", None),
         "manifest": manifest,
         "settings": {
             name: getattr(args, name)
@@ -575,6 +588,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--url", default=os.getenv("VOICEBOX_URL", "http://127.0.0.1:17493"))
     parser.add_argument("--output", type=Path, required=True, help="new report directory (must not already exist)")
     parser.add_argument("--server-label", default="unspecified", help="operator-supplied hardware/deployment label")
+    parser.add_argument(
+        "--comparison-metadata",
+        type=Path,
+        help="JSON inference identity and measurement conditions for regression gates",
+    )
     parser.add_argument("--stt-models", default="whisper-1", help="comma-separated models, run sequentially")
     parser.add_argument("--concurrency", default="1,2,4", help="comma-separated positive concurrency levels")
     parser.add_argument("--repeats", type=int, default=3, help="repeat every case this many times per sweep")
@@ -588,6 +606,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--cancel-observe", type=float, default=15, help="seconds to poll server cancellation counters")
     args = parser.parse_args(argv)
     try:
+        if args.comparison_metadata:
+            args.comparison_metadata = validate_metadata(
+                load_json(args.comparison_metadata, max_bytes=65536), quality_only=True
+            )
         parts = urlsplit(args.url)
         if (
             parts.scheme not in {"http", "https"}
@@ -617,7 +639,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             raise ValueError("--cancel-after must be finite and nonnegative")
         if args.cancel_after >= args.timeout:
             raise ValueError("--cancel-after must be less than --timeout")
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         parser.error(str(exc))
     return args
 
