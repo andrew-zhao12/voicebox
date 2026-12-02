@@ -16,6 +16,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+IMAGE_MANIFEST = Path("/opt/stt/runtimes.json")
 PROFILES = {
     "none": (),
     "faster-whisper": ("faster-whisper",),
@@ -64,16 +65,28 @@ def _wants_cuda(runtime: str, *, check_device: bool) -> bool:
 
 def probe(runtime: str, *, variant: str, check_device: bool) -> dict:
     """Import one runtime and inspect the exact APIs used by the backend; never load weights."""
+    # The installer records which runtimes it locked; a preload or CLI override
+    # can also select a runtime installed separately in a derived image.
+    image_profile = json.loads(IMAGE_MANIFEST.read_text())["profile"] if IMAGE_MANIFEST.is_file() else "none"
+    image_managed = runtime in PROFILES[image_profile]
+    if image_managed and variant not in ("cpu", "cu128"):
+        raise ValueError("Optional STT profiles support cpu or cu128 only")
     require_cuda = _wants_cuda(runtime, check_device=check_device)
     if runtime == "faster-whisper":
         versions = {
             package: _version(package, exact=version)
             for package, version in (
                 ("faster-whisper", "1.2.1"),
-                ("ctranslate2", "4.8.5"),
+                ("ctranslate2", "4.8.5" if image_managed else None),
                 ("av", "16.1.0"),
             )
         }
+        if not image_managed:
+            from packaging.specifiers import SpecifierSet
+
+            supported = SpecifierSet(">=4.6,<5")
+            if versions["ctranslate2"] not in supported:
+                raise RuntimeError(f"ctranslate2>=4.6,<5 is required; found {versions['ctranslate2']}")
         main_transformers = _version("transformers")
         if main_transformers.split(".")[0] != "4":
             raise RuntimeError("faster-whisper must preserve the main server's Transformers 4 environment")
@@ -160,8 +173,6 @@ def main(argv: list[str] | None = None) -> int:
             report = probe(args.probe, variant=args.variant, check_device=not args.no_device_check)
         else:
             selected = required_runtimes(args.runtimes, os.getenv("VOICEBOX_PRELOAD_MODELS", ""))
-            if selected and args.variant not in ("cpu", "cu128"):
-                raise ValueError("Optional STT profiles support cpu or cu128 only")
             report = {
                 "runtimes": [
                     check_runtime(runtime, variant=args.variant, check_device=not args.no_device_check)

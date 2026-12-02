@@ -1,8 +1,10 @@
 """Offline runtime validation and strict isolation of Docker STT dependencies."""
 
 import importlib.util
+import io
 import json
 import subprocess
+from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -94,6 +96,50 @@ def test_conflicting_transformers_is_rejected_before_model_import(monkeypatch):
     monkeypatch.setattr(preflight.importlib.metadata, "version", versions.__getitem__)
     with pytest.raises(RuntimeError, match="Transformers 4"):
         preflight.probe("faster-whisper", variant="cpu", check_device=True)
+
+
+@pytest.mark.parametrize(
+    ("profile", "ct2", "expected_error"),
+    [
+        ("none", "4.7.0", None),
+        ("none", "4.5.0", "ctranslate2>=4.6,<5"),
+        ("none", "5.0.0", "ctranslate2>=4.6,<5"),
+        ("faster-whisper", "4.7.0", "ctranslate2==4.8.5"),
+        ("faster-whisper", "4.8.5", None),
+    ],
+)
+def test_preload_checks_compatible_or_locked_runtime(profile, ct2, expected_error, monkeypatch, capsys, tmp_path):
+    manifest = tmp_path / "runtimes.json"
+    manifest.write_text(json.dumps({"profile": profile}))
+    monkeypatch.setattr(preflight, "IMAGE_MANIFEST", manifest)
+    monkeypatch.setenv("VOICEBOX_PRELOAD_MODELS", "faster-whisper-base")
+    monkeypatch.setenv("VOICEBOX_FASTER_WHISPER_DEVICE", "cpu")
+    versions = {"faster-whisper": "1.2.1", "ctranslate2": ct2, "av": "16.1.0", "transformers": "4.57.3"}
+    monkeypatch.setattr(preflight.importlib.metadata, "version", versions.__getitem__)
+
+    def transcribe(*, initial_prompt, hotwords, word_timestamps):
+        pass
+
+    whisper = SimpleNamespace(WhisperModel=SimpleNamespace(transcribe=transcribe))
+    monkeypatch.setattr(
+        preflight.importlib, "import_module", {"ctranslate2": object(), "faster_whisper": whisper}.__getitem__
+    )
+
+    def run_probe(args, **kwargs):
+        # Exercise the profile selection and the exact CLI passed to the worker.
+        with redirect_stdout(io.StringIO()) as output:
+            status = preflight.main(args[2:])
+        return subprocess.CompletedProcess(args, status, output.getvalue(), "")
+
+    monkeypatch.setattr(preflight.subprocess, "run", run_probe)
+    status = preflight.main(["--runtimes", "none", "--variant", "cpu"])
+    captured = capsys.readouterr()
+    if expected_error:
+        assert status == 1
+        assert expected_error in captured.err
+    else:
+        assert status == 0
+        assert json.loads(captured.out)["runtimes"][0]["versions"]["ctranslate2"] == ct2
 
 
 def test_missing_cuda_libraries_are_explicit(monkeypatch):
