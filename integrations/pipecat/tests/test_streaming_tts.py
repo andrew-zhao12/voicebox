@@ -50,7 +50,7 @@ async def audio(ws, flush_id, *, pcm=PCM, sequence=0, metadata=None, done=True):
 
 
 @asynccontextmanager
-async def speech_server(on_flush=None, *, audio_format=None):
+async def speech_server(on_flush=None, *, audio_format=None, on_cancel=None):
     commands, flushed, settings = [], [], []
     closed = asyncio.Event()
 
@@ -83,7 +83,10 @@ async def speech_server(on_flush=None, *, audio_format=None):
                 else:
                     await audio(ws, event["flush_id"])
             elif event["type"] == "input_text.cancel":
-                await ws.send_json({"type": "audio.cancelled", "flush_id": event["flush_id"]})
+                if on_cancel:
+                    await on_cancel(ws, event["flush_id"])
+                else:
+                    await ws.send_json({"type": "audio.cancelled", "flush_id": event["flush_id"]})
         closed.set()
         return ws
 
@@ -196,7 +199,8 @@ async def test_long_single_frame_respects_pending_text_limit():
 
 
 @pytest.mark.asyncio
-async def test_interruption_cancels_target_and_next_turn_uses_fresh_context():
+@pytest.mark.parametrize("already_done", [False, True])
+async def test_interruption_cancels_target_and_next_turn_uses_fresh_context(already_done):
     first_id = None
 
     async def respond(ws, flush_id):
@@ -207,7 +211,25 @@ async def test_interruption_cancels_target_and_next_turn_uses_fresh_context():
         else:
             await audio(ws, flush_id, pcm=b"\2\0" * 2400)
 
-    async with speech_server(respond) as (url, commands, phrases, settings, closed):
+    async def cancel(ws, flush_id):
+        if already_done:
+            # The server finished the flush before processing the arriving cancellation.
+            await ws.send_json(
+                {"type": "audio.done", "flush_id": flush_id, "chunks": 1, "samples": len(PCM) // 2}
+            )
+            await ws.send_json(
+                {"type": "error", "flush_id": flush_id, "error": {"code": "flush_not_pending"}}
+            )
+        else:
+            await ws.send_json({"type": "audio.cancelled", "flush_id": flush_id})
+
+    async with speech_server(respond, on_cancel=cancel) as (
+        url,
+        commands,
+        phrases,
+        settings,
+        closed,
+    ):
         tts = VoiceboxStreamingTTSService(api_key="voicebox", base_url=url)
         async with pipeline(tts) as (worker, frames, errors):
             await worker.queue_frames(
@@ -235,12 +257,16 @@ async def test_interruption_cancels_target_and_next_turn_uses_fresh_context():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "failure", ["sequence", "odd", "metadata", "empty", "partial", "close", "counters"]
+    "failure", ["sequence", "odd", "metadata", "empty", "partial", "close", "counters", "missing"]
 )
 async def test_bad_or_partial_audio_fails_without_replay(failure):
     async def respond(ws, flush_id):
         if failure == "empty":
             await ws.send_json({"type": "audio.done", "flush_id": flush_id})
+        elif failure == "missing":
+            await ws.send_json(
+                {"type": "error", "flush_id": flush_id, "error": {"code": "flush_not_pending"}}
+            )
         elif failure == "close":
             await ws.close()
         else:

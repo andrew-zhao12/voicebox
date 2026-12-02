@@ -279,6 +279,13 @@ class VoiceboxStreamingTTSService(TTSService):
                 kind = event.get("type")
                 if kind == "error":
                     error = event.get("error", {})
+                    # A terminal event can cross our cancel in transit. The server has
+                    # already finished that flush, and the next turn can use this socket.
+                    if (
+                        error.get("code") == "flush_not_pending"
+                        and event.get("flush_id") in self._retired
+                    ):
+                        continue
                     raise RuntimeError(
                         f"Voicebox {error.get('code', 'error')}: {error.get('message', '')}"
                     )
