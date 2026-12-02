@@ -1,6 +1,15 @@
-"""Dependency-free text accuracy shared by speech benchmark recording and validation."""
+"""Dependency-free speech metrics shared by benchmark recording and validation."""
 
 import unicodedata
+
+PCM_RATE = 24000
+
+
+def pcm_duration(audio_bytes: int) -> float:
+    """Return the duration of complete 24 kHz mono PCM16 samples."""
+    if type(audio_bytes) is not int or audio_bytes <= 0 or audio_bytes % 2:
+        raise ValueError("TTS audio_bytes must be a positive even integer")
+    return audio_bytes / 2 / PCM_RATE
 
 
 def normalized(text: str) -> str:

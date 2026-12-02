@@ -10,9 +10,9 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 if __package__:
-    from .speech_benchmark_metrics import accuracy, normalized
+    from .speech_benchmark_metrics import accuracy, normalized, pcm_duration
 else:
-    from speech_benchmark_metrics import accuracy, normalized
+    from speech_benchmark_metrics import accuracy, normalized, pcm_duration
 
 GROUP_FIELDS = ("kind", "model", "source", "voice", "concurrency")
 QUALITY_LIMITS = ("wer_max", "wer_increase_max", "cer_max", "cer_increase_max")
@@ -217,6 +217,8 @@ def validate_report(report, *, quality_only=False):
         if row.get("ok") is True:
             _same(row.get("status"), 200, "warmup status")
             _number(row.get("latency_s"), "warmup latency_s", positive=True)
+            if row.get("kind") == "tts":
+                _same(row.get("audio_s"), pcm_duration(row.get("audio_bytes")), "warmup TTS audio_s")
     if any(row.get("ok") is not True for row in warmups):
         raise ValueError("failed warmups cannot form a comparable report")
     warmup_groups = {key[:4]: cases for key, cases in expected.items()}
@@ -250,6 +252,7 @@ def validate_report(report, *, quality_only=False):
             _number(row.get("rtf"), "rtf", positive=True)
             _same(row.get("rtf"), row["latency_s"] / duration, "rtf")
             if key[0] == "tts":
+                _same(duration, pcm_duration(row.get("audio_bytes")), "TTS audio_s")
                 _number(row.get("first_audio_s"), "first_audio_s", positive=True)
                 if row["first_audio_s"] > row["latency_s"]:
                     raise ValueError("first audio occurs after response completion")

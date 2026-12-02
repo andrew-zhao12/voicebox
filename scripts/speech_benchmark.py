@@ -25,12 +25,11 @@ import httpx
 
 if __package__:
     from .speech_benchmark_compare import load_json, validate_metadata
-    from .speech_benchmark_metrics import accuracy, normalized
+    from .speech_benchmark_metrics import PCM_RATE, accuracy, normalized, pcm_duration
 else:
     from speech_benchmark_compare import load_json, validate_metadata
-    from speech_benchmark_metrics import accuracy, normalized
+    from speech_benchmark_metrics import PCM_RATE, accuracy, normalized, pcm_duration
 
-PCM_RATE = 24000
 METRIC_NAMES = {
     "voicebox_gpu_memory_bytes",
     "voicebox_queue_pending_jobs",
@@ -273,9 +272,7 @@ async def request_one(client: httpx.AsyncClient, case: dict, row: dict, timeout:
                             if row["first_audio_s"] is None:
                                 row["first_audio_s"] = time.perf_counter() - started
                             row["audio_bytes"] += len(chunk)
-                    if row["audio_bytes"] == 0 or row["audio_bytes"] % 2:
-                        raise ValueError("empty_or_unaligned_pcm")
-                    row["audio_s"] = row["audio_bytes"] / 2 / PCM_RATE
+                    row["audio_s"] = pcm_duration(row["audio_bytes"])
             row["ok"] = True
     except asyncio.CancelledError:
         row["error"] = "client_cancelled"

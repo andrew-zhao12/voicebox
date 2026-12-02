@@ -57,6 +57,7 @@ def report():
                 audio_s=1.0,
                 audio_per_wall_x=1.0,
                 first_audio_s=0.1 if kind == "tts" else None,
+                audio_bytes=48000 if kind == "tts" else 0,
             )
             if kind == "stt":
                 row.update(transcript=case["text"], **benchmark.accuracy(case["text"], case["text"]))
@@ -300,6 +301,23 @@ def test_empty_transcript_is_valid_evidence_when_errors_match(report, thresholds
     result = comparison.compare(report, candidate, thresholds)
     assert not result["pass"]
     assert next(check for check in result["checks"] if check["metric"] == "wer")["candidate"] == 1
+
+
+@pytest.mark.parametrize("rows", ["requests", "warmups"])
+@pytest.mark.parametrize("audio_bytes", [None, 0, -2, 47999, 48000.0, True, 24000])
+def test_tts_pcm_evidence_is_required_for_successful_rows(tmp_path, report, thresholds, rows, audio_bytes):
+    report["settings"]["warmup"] = 1
+    report["warmups"] = [copy.deepcopy(row) for row in report["requests"] if row["repetition"] == 0]
+    candidate = copy.deepcopy(report)
+    row = next(row for row in candidate[rows] if row["kind"] == "tts")
+    if audio_bytes is None:
+        del row["audio_bytes"]
+    else:
+        row["audio_bytes"] = audio_bytes
+    baseline, changed, policy = (tmp_path / name for name in ("baseline.json", "candidate.json", "thresholds.json"))
+    for path, value in ((baseline, report), (changed, candidate), (policy, thresholds)):
+        path.write_text(json.dumps(value))
+    assert comparison.main([str(baseline), str(changed), "--thresholds", str(policy)]) == 2
 
 
 @pytest.mark.parametrize("field", ["reference_words", "reference_chars", "audio_s"])
