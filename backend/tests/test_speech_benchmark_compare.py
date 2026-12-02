@@ -305,7 +305,7 @@ def test_empty_transcript_is_valid_evidence_when_errors_match(report, thresholds
 
 @pytest.mark.parametrize("rows", ["requests", "warmups"])
 @pytest.mark.parametrize("audio_bytes", [None, 0, -2, 47999, 48000.0, True, 24000])
-def test_tts_pcm_evidence_is_required_for_successful_rows(tmp_path, report, thresholds, rows, audio_bytes):
+def test_tts_pcm_evidence_is_required_for_successful_rows(tmp_path, report, thresholds, rows, audio_bytes, capsys):
     report["settings"]["warmup"] = 1
     report["warmups"] = [copy.deepcopy(row) for row in report["requests"] if row["repetition"] == 0]
     candidate = copy.deepcopy(report)
@@ -318,6 +318,8 @@ def test_tts_pcm_evidence_is_required_for_successful_rows(tmp_path, report, thre
     for path, value in ((baseline, report), (changed, candidate), (policy, thresholds)):
         path.write_text(json.dumps(value))
     assert comparison.main([str(baseline), str(changed), "--thresholds", str(policy)]) == 2
+    error = "TTS audio_s" if audio_bytes == 24000 else "TTS audio_bytes"
+    assert error in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("field", ["reference_words", "reference_chars", "audio_s"])
