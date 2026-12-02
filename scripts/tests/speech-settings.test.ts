@@ -6,6 +6,7 @@ import {
   pronunciationDictionary,
   pronunciationEntries,
   speechSettingsFromForm,
+  vocabularyForEditing,
 } from '../../app/src/lib/utils/speech-settings';
 
 describe('portable speech defaults', () => {
@@ -39,6 +40,31 @@ describe('portable speech defaults', () => {
     expect(() =>
       pronunciationDictionary([...entries, { id: 'other', term: 'API', spoken: 'api' }]),
     ).toThrow('duplicatePronunciation');
+  });
+
+  test.each([
+    { words: [' SQL ', '\uFEFF', ' leading whitespace'], json: false },
+    { words: ['New\nYork', ' \t SQL ', 'a\rb', 'a\r\nb', 'literal \\n'], json: true },
+  ])('preserves exact API terms through editing, exporting and importing', ({ words, json }) => {
+    const original = { pronunciation_replacements: {}, stt_prompt: '', stt_hotwords: words };
+    const vocabulary = vocabularyForEditing(original.stt_hotwords);
+    expect(vocabulary.json).toBe(json);
+    expect(speechSettingsFromForm([], '', vocabulary.text, vocabulary.json)).toEqual(original);
+    const edited = speechSettingsFromForm([], 'updated prompt', vocabulary.text, vocabulary.json);
+    expect(parseSpeechSettings(JSON.parse(JSON.stringify(edited)))).toEqual({
+      ...original,
+      stt_prompt: 'updated prompt',
+    });
+  });
+
+  test('keeps blank lines out of the ordinary editor and rejects malformed JSON edits', () => {
+    expect(speechSettingsFromForm([], '', ' ACME \n\t\n \nBeta').stt_hotwords).toEqual([
+      ' ACME ',
+      'Beta',
+    ]);
+    for (const input of ['[', '{}', '["  "]', '[42]']) {
+      expect(() => speechSettingsFromForm([], '', input, true)).toThrow('invalidVocabulary');
+    }
   });
 
   test('handles special object keys without changing prototypes', () => {
@@ -100,7 +126,7 @@ describe('portable speech defaults', () => {
         stt_prompt: '',
         stt_hotwords: [],
       },
-      { pronunciation_replacements: {}, stt_prompt: '', stt_hotwords: ['one\ntwo'] },
+      { pronunciation_replacements: {}, stt_prompt: '', stt_hotwords: ['\n\t'] },
     ].map((value) => [value]),
   )('rejects malformed imports', (value) => {
     expect(() => parseSpeechSettings(value)).toThrow('invalidImport');

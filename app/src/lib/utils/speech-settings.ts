@@ -43,15 +43,16 @@ export function pronunciationDictionary(entries: PronunciationEntry[]): Record<s
   return Object.fromEntries(entries.map(({ term, spoken }) => [term, spoken]));
 }
 
-export function speechSettingsFromForm(
-  entries: PronunciationEntry[],
-  prompt: string,
-  vocabulary: string,
-): SpeechSettings {
-  const hotwords = vocabulary
-    .split(/\r?\n/)
-    .map((word) => word.trim())
-    .filter(Boolean);
+export function vocabularyForEditing(hotwords: string[]) {
+  // A line-oriented editor cannot distinguish a line break in a term from a term boundary.
+  const json = hotwords.some((word) => /[\r\n]/.test(word));
+  return { text: json ? JSON.stringify(hotwords, null, 2) : hotwords.join('\n'), json };
+}
+
+// biome-ignore lint/suspicious/noControlCharactersInRegex: Python str.strip() recognizes Unicode whitespace plus these four control characters.
+const hasTermText = (word: string) => /[^\p{White_Space}\u001c-\u001f]/u.test(word);
+
+function settingsFromParts(entries: PronunciationEntry[], prompt: string, hotwords: string[]) {
   if (characters(prompt) > 4096) throw new Error('longPrompt');
   if (hotwords.length > 100 || hotwords.some((word) => characters(word) > 100)) {
     throw new Error('longVocabulary');
@@ -64,6 +65,31 @@ export function speechSettingsFromForm(
     stt_prompt: prompt,
     stt_hotwords: hotwords,
   };
+}
+
+function isHotwordList(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) && value.every((word) => typeof word === 'string' && hasTermText(word))
+  );
+}
+
+export function speechSettingsFromForm(
+  entries: PronunciationEntry[],
+  prompt: string,
+  vocabulary: string,
+  json = false,
+): SpeechSettings {
+  if (!json) {
+    return settingsFromParts(entries, prompt, vocabulary.split(/\r?\n/).filter(hasTermText));
+  }
+  let hotwords: unknown;
+  try {
+    hotwords = JSON.parse(vocabulary);
+  } catch {
+    throw new Error('invalidVocabulary');
+  }
+  if (!isHotwordList(hotwords)) throw new Error('invalidVocabulary');
+  return settingsFromParts(entries, prompt, hotwords);
 }
 
 /** Import the complete portable GET/PUT payload, without identifiers or credentials. */
@@ -79,16 +105,13 @@ export function parseSpeechSettings(value: unknown): SpeechSettings {
     Array.isArray(dictionary) ||
     Object.values(dictionary).some((spoken) => typeof spoken !== 'string') ||
     typeof data.stt_prompt !== 'string' ||
-    !Array.isArray(data.stt_hotwords) ||
-    data.stt_hotwords.some(
-      (word) => typeof word !== 'string' || !word.trim() || /[\r\n]/.test(word),
-    )
+    !isHotwordList(data.stt_hotwords)
   ) {
     throw new Error('invalidImport');
   }
-  return speechSettingsFromForm(
+  return settingsFromParts(
     pronunciationEntries(dictionary as Record<string, string>),
     data.stt_prompt,
-    data.stt_hotwords.join('\n'),
+    data.stt_hotwords,
   );
 }

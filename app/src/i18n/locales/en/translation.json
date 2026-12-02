@@ -24,6 +24,7 @@
     "promptHint": "Describe likely subject matter or wording. Up to 4096 characters.",
     "vocabulary": "Vocabulary",
     "vocabularyHint": "One word or phrase per line. Up to 100 entries, 100 characters each, and 4096 characters in total.",
+    "vocabularyJsonHint": "This vocabulary includes line breaks within terms. Edit it as a JSON array of strings to preserve them.",
     "save": "Save defaults",
     "discard": "Discard changes",
     "saved": "Speech defaults saved",
@@ -45,6 +46,7 @@
       "largeDictionary": "The dictionary can contain at most 8192 characters in total.",
       "longPrompt": "Context can contain at most 4096 characters.",
       "longVocabulary": "Use at most 100 vocabulary entries, each at most 100 characters.",
+      "invalidVocabulary": "Enter a JSON array of nonblank strings.",
       "largeVocabulary": "Vocabulary can contain at most 4096 characters in total.",
       "invalidImport": "Choose a speech settings JSON file containing pronunciations, a context string, and a vocabulary list.",
       "largeImport": "The settings file must be 128 KiB or smaller."

@@ -24,6 +24,7 @@
     "promptHint": "描述可能出现的话题或表达方式，最多 4096 个字符。",
     "vocabulary": "词汇",
     "vocabularyHint": "每行一个词或短语。最多 100 条，每条最多 100 个字符，总计最多 4096 个字符。",
+    "vocabularyJsonHint": "有些词条包含换行符。请使用 JSON 字符串数组编辑，以保留词条中的换行符。",
     "save": "保存默认设置",
     "discard": "放弃更改",
     "saved": "语音默认设置已保存",
@@ -45,6 +46,7 @@
       "largeDictionary": "词典总计最多 8192 个字符。",
       "longPrompt": "上下文最多 4096 个字符。",
       "longVocabulary": "词汇最多 100 条，每条最多 100 个字符。",
+      "invalidVocabulary": "请输入由非空白字符串组成的 JSON 数组。",
       "largeVocabulary": "词汇总计最多 4096 个字符。",
       "invalidImport": "请选择包含发音词典、上下文字符串和词汇列表的语音设置 JSON 文件。",
       "largeImport": "设置文件不能超过 128 KiB。"

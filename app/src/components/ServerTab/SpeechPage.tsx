@@ -21,6 +21,7 @@ import {
   parseSpeechSettings,
   pronunciationEntries,
   speechSettingsFromForm,
+  vocabularyForEditing,
 } from '@/lib/utils/speech-settings';
 import { usePlatform } from '@/platform/PlatformContext';
 import { useServerStore } from '@/stores/serverStore';
@@ -131,12 +132,12 @@ function SpeechSettingsForm({
     pronunciationEntries(initial.pronunciation_replacements),
   );
   const [prompt, setPrompt] = useState(initial.stt_prompt);
-  const [vocabulary, setVocabulary] = useState(initial.stt_hotwords.join('\n'));
+  const [vocabulary, setVocabulary] = useState(() => vocabularyForEditing(initial.stt_hotwords));
   const [fileBusy, setFileBusy] = useState(false);
   let data: SpeechSettings | undefined;
   let validationError = '';
   try {
-    data = speechSettingsFromForm(entries, prompt, vocabulary);
+    data = speechSettingsFromForm(entries, prompt, vocabulary.text, vocabulary.json);
   } catch (error) {
     const code = error instanceof Error ? error.message : 'invalidImport';
     validationError = t(`speechSettings.errors.${code}`);
@@ -147,7 +148,7 @@ function SpeechSettingsForm({
       setSaved(initial);
       setEntries(pronunciationEntries(initial.pronunciation_replacements));
       setPrompt(initial.stt_prompt);
-      setVocabulary(initial.stt_hotwords.join('\n'));
+      setVocabulary(vocabularyForEditing(initial.stt_hotwords));
     }
   }, [initial, saved, dirty]);
   useEffect(() => {
@@ -158,7 +159,7 @@ function SpeechSettingsForm({
   function load(value: SpeechSettings) {
     setEntries(pronunciationEntries(value.pronunciation_replacements));
     setPrompt(value.stt_prompt);
-    setVocabulary(value.stt_hotwords.join('\n'));
+    setVocabulary(vocabularyForEditing(value.stt_hotwords));
   }
 
   const mutation = useMutation({
@@ -253,11 +254,17 @@ function SpeechSettingsForm({
             <Label htmlFor="speech-vocabulary">{t('speechSettings.vocabulary')}</Label>
             <Textarea
               id="speech-vocabulary"
-              value={vocabulary}
+              value={vocabulary.text}
               rows={5}
-              onChange={(event) => setVocabulary(event.target.value)}
+              onChange={(event) => setVocabulary({ ...vocabulary, text: event.target.value })}
             />
-            <p className="text-xs text-muted-foreground">{t('speechSettings.vocabularyHint')}</p>
+            <p className="text-xs text-muted-foreground">
+              {t(
+                vocabulary.json
+                  ? 'speechSettings.vocabularyJsonHint'
+                  : 'speechSettings.vocabularyHint',
+              )}
+            </p>
           </div>
         </SettingSection>
         {validationError && (
