@@ -435,7 +435,7 @@ class _Connection:
         """
         self.finishing = True
         with contextlib.suppress(rt.ProtocolError):  # nothing to commit
-            self.emit(self.session.commit())
+            self.emit(self.session.commit(automatic=True))
         if self.session.pending_finals:
             settled = asyncio.ensure_future(self.settled.wait())
             gone = asyncio.ensure_future(self._until_disconnect())

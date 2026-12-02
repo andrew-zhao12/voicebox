@@ -392,6 +392,25 @@ def test_finals_are_delivered_before_an_idle_close(api, monkeypatch, url):
     assert realtime.open_sessions() == 0
 
 
+@pytest.mark.parametrize(
+    ("timeout", "reason"), [("idle_timeout_s", "idle_timeout"), ("max_session_s", "session_too_long")]
+)
+def test_automatic_close_skips_manual_silent_tail(api, monkeypatch, timeout, reason):
+    monkeypatch.setattr(realtime, timeout, lambda: 0.5)
+    with api.client.websocket_connect(GA_URL, headers=bearer(api.key)) as socket:
+        socket.receive_json()
+        socket.send_json(MANUAL)
+        socket.receive_json()
+        socket.send_bytes(bytes(RATE * 2))
+        events, code, close_reason = until_closed(socket)
+    assert [event["type"] for event in events] == ["input_audio_buffer.committed", rt.COMPLETED_EVENT]
+    assert events[0]["item_id"] == events[1]["item_id"]
+    assert events[1]["transcript"] == ""
+    assert events[1]["usage"] == {"type": "duration", "seconds": 1.0}
+    assert (code, close_reason) == (realtime.CLOSE_NORMAL, reason)
+    assert not api.calls
+
+
 def test_finals_are_delivered_before_the_session_cap(api, monkeypatch):
     monkeypatch.setattr(realtime, "max_session_s", lambda: 1.0)
     with api.client.websocket_connect(GA_URL, headers=bearer(api.key)) as socket:

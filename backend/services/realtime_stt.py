@@ -655,11 +655,12 @@ class TranscriptionSession:
             self.work = [w for w in self.work if not (w.kind == "partial" and w.item_id == work.item_id)]
         self.work.append(work)
 
-    def commit(self) -> list[dict]:
+    def commit(self, *, automatic: bool = False) -> list[dict]:
         """Close the current utterance now (manual turns, or an early end with VAD on).
 
         Audio still in the resampler's lookahead (a few ms) or short of a
-        frame stays for the next utterance.
+        frame stays for the next utterance. When the server closes a manual
+        session, its automatic commit can complete a silent tail without inference.
         """
         if self._utterance is None or self._utterance.samples == 0:
             raise ProtocolError("input_audio_buffer_commit_empty", "there is no audio to commit")
@@ -672,7 +673,7 @@ class TranscriptionSession:
                     audio_end_ms=self._total_ms,
                 )
             )
-        events.extend(self._finish_utterance())
+        events.extend(self._finish_utterance(skip_silence=automatic and not self.config.vad))
         self._silence_frames = 0
         self._speech_frames = 0
         return events
