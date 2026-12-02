@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import time
 
 import pytest
@@ -121,6 +122,78 @@ async def test_exclusive_job_runs_alone():
     cr2.set()
     await _settled()
     assert task_queue.pending_count() == 0
+
+
+async def test_cancel_exclusive_job_waiting_for_other_lane():
+    init_queue(force=True, workers=2)
+    gpu_started, finish_gpu, gpu = _job()
+    cancelled_started, _, cancelled = _job()
+    next_started, finish_next, next_job = _job()
+    retry_started, finish_retry, retry = _job()
+    enqueue_generation("gpu", gpu, lane=LANE_GPU)
+    await asyncio.wait_for(gpu_started.wait(), timeout=1)
+    enqueue_generation("seeded", cancelled, lane=LANE_CPU, exclusive=True, owner="client", engine="kokoro")
+    await _settled()  # CPU worker is waiting at the gate behind the active GPU job.
+    assert task_queue.cancel_generation("seeded") == "queued"
+    assert task_queue.pending_count() == 1
+    assert task_queue.engine_in_use("kokoro") == 0
+
+    enqueue_generation("next", next_job, lane=LANE_CPU)
+    enqueue_generation("seeded", retry, lane=LANE_CPU, exclusive=True, owner="client", engine="kokoro", max_pending=1)
+    await asyncio.wait_for(next_started.wait(), timeout=1)  # cancellation unblocks eligible CPU work immediately
+    assert not cancelled_started.is_set()
+    assert inspect.getcoroutinestate(cancelled) == inspect.CORO_CLOSED
+    assert not retry_started.is_set()
+    finish_next.set()
+    finish_gpu.set()
+    await asyncio.wait_for(retry_started.wait(), timeout=1)
+    finish_retry.set()
+    await _settled()
+    assert task_queue.pending_count() == task_queue.engine_in_use("kokoro") == 0
+    assert task_queue._gate._active == 0
+    assert not task_queue._gate._exclusive
+
+
+async def test_cancel_waiting_engine_allows_compatible_job_on_same_lane():
+    init_queue(force=True, engine_concurrency={"kokoro": 2})
+    first_started, finish_first, first = _job()
+    skipped_started, _, skipped = _job()
+    next_started, finish_next, next_job = _job()
+    enqueue_generation("first", first, engine="kokoro")
+    enqueue_generation("skipped", skipped, engine="qwen")
+    enqueue_generation("next", next_job, engine="kokoro")
+    await asyncio.wait_for(first_started.wait(), timeout=1)
+    assert not next_started.is_set()
+    assert task_queue.cancel_generation("skipped") == "queued"
+    await asyncio.wait_for(next_started.wait(), timeout=1)
+    assert not skipped_started.is_set()
+    assert task_queue.pending_count() == 2
+    finish_first.set()
+    finish_next.set()
+    await _settled()
+    assert task_queue.pending_count() == 0
+
+
+@pytest.mark.parametrize("running", [False, True])
+async def test_duplicate_active_id_leaves_the_original_job_and_worker_intact(running):
+    started, release, original = _job()
+    duplicate_started, _, duplicate = _job()
+    enqueue_generation("same", original, engine="qwen", owner="first")
+    if running:
+        await asyncio.wait_for(started.wait(), timeout=1)
+    with pytest.raises(RuntimeError, match="already queued or running"):
+        enqueue_generation("same", duplicate, engine="kokoro", owner="second")
+    assert inspect.getcoroutinestate(duplicate) == inspect.CORO_CLOSED
+    assert not duplicate_started.is_set()
+    assert task_queue._pending_by_owner == {"first": 1}
+    assert task_queue.engine_in_use("qwen") == task_queue.pending_count() == 1
+    assert task_queue.engine_in_use("kokoro") == 0
+    await asyncio.wait_for(started.wait(), timeout=1)
+    release.set()
+    await _settled()
+    assert task_queue.worker_running()
+    assert task_queue.pending_count() == 0
+    assert task_queue._pending_by_owner == {}
 
 
 async def test_engine_bookkeeping_and_last_used():

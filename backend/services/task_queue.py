@@ -20,7 +20,7 @@ import logging
 import os
 import time
 import traceback
-from collections.abc import Coroutine, Mapping
+from collections.abc import Callable, Coroutine, Mapping
 from contextvars import Context, copy_context
 from dataclasses import dataclass, field
 from functools import partial
@@ -83,6 +83,17 @@ class GenerationJob:
     exclusive: bool = False
     context: Context = field(default_factory=copy_context, repr=False)
     started: bool = field(default=False, init=False, repr=False)
+    cancelled: bool = field(default=False, init=False, repr=False)
+    waiting_on: asyncio.Condition | None = field(default=None, init=False, repr=False)
+
+    async def wait_for(self, condition: asyncio.Condition, ready: Callable[[], bool]) -> bool:
+        """Wait under the caller's lock until ready or cancelled."""
+        self.waiting_on = condition
+        try:
+            await condition.wait_for(lambda: self.cancelled or ready())
+            return not self.cancelled
+        finally:
+            self.waiting_on = None
 
 
 @dataclass
@@ -108,14 +119,15 @@ class _ExclusiveGate:
         self._active = 0
         self._exclusive = False
 
-    async def enter(self, exclusive: bool) -> None:
+    async def enter(self, job: GenerationJob) -> bool:
         async with self._condition:
-            if exclusive:
-                await self._condition.wait_for(lambda: self._active == 0 and not self._exclusive)
-                self._exclusive = True
-            else:
-                await self._condition.wait_for(lambda: not self._exclusive)
+            if not await job.wait_for(
+                self._condition, lambda: not self._exclusive and (not job.exclusive or self._active == 0)
+            ):
+                return False
+            self._exclusive = job.exclusive
             self._active += 1
+            return True
 
     async def leave(self, exclusive: bool) -> None:
         async with self._condition:
@@ -131,9 +143,8 @@ _lanes: dict[str, _Lane] = {}
 _gate: _ExclusiveGate | None = None
 # The first lane's worker; kept for tests and ``worker_running``.
 _generation_worker_task: asyncio.Task | None = None
-_queued_generation_ids: set[str] = set()
+_queued_jobs: dict[str, GenerationJob] = {}
 _running_generation_tasks: dict[str, asyncio.Task] = {}
-_cancelled_generation_ids: set[str] = set()
 _max_depth: int = DEFAULT_MAX_DEPTH
 # Engine -> how many of its jobs may run at once in a lane (absent = 1).
 _engine_limits: dict[str, int] = {}
@@ -241,14 +252,6 @@ def _can_start(lane: _Lane, job: GenerationJob, limit: int) -> bool:
     return job.engine is not None and job.engine == lane.running_engine and len(lane.running) < limit
 
 
-def _skip_cancelled(job: GenerationJob) -> bool:
-    if job.generation_id not in _cancelled_generation_ids:
-        return False
-    _cancelled_generation_ids.discard(job.generation_id)
-    job.coro.close()
-    return True
-
-
 async def _lane_worker(lane: _Lane):
     """Dispatch the lane's jobs in order; same-engine jobs overlap up to the engine's limit (default 1)."""
     held: GenerationJob | None = None  # taken off the queue, not dispatched yet
@@ -257,20 +260,17 @@ async def _lane_worker(lane: _Lane):
             job = await lane.queue.get()
             held = job
             try:
-                if _skip_cancelled(job):
-                    held = None
-                    continue
                 limit = engine_limit(job.engine)
                 async with lane.changed:
-                    await lane.changed.wait_for(partial(_can_start, lane, job, limit))
-                if _skip_cancelled(job):  # cancelled while it waited for a slot
-                    held = None
-                    continue
+                    if not await job.wait_for(lane.changed, partial(_can_start, lane, job, limit)):
+                        held = None
+                        continue
 
                 metrics.QUEUE_WAIT_SECONDS.observe(perf_counter() - job.enqueued_at)
                 gate = _gate
-                if gate is not None:
-                    await gate.enter(job.exclusive)
+                if gate is not None and not await gate.enter(job):
+                    held = None
+                    continue
                 # A lane worker was created at startup; use the submitting request's
                 # context so auth and socket trace fields do not become that worker's.
                 task = asyncio.create_task(_run_job(lane, job, gate), context=job.context)
@@ -279,7 +279,7 @@ async def _lane_worker(lane: _Lane):
                 lane.running_engine = job.engine
                 lane.running_exclusive = job.exclusive
                 _running_generation_tasks[job.generation_id] = task
-                _queued_generation_ids.discard(job.generation_id)
+                del _queued_jobs[job.generation_id]
                 metrics.QUEUE_RUNNING.labels(lane.name).set(len(lane.running))
                 held = None
             finally:
@@ -289,10 +289,10 @@ async def _lane_worker(lane: _Lane):
         # drops the job it was holding for a slot, as shutdown() drops queued ones.
         for task in list(lane.running.values()):
             task.cancel()
-        if held is not None:
+        if held is not None and not held.cancelled:
             held.coro.close()
             if _lanes.get(lane.name) is lane:
-                _queued_generation_ids.discard(held.generation_id)
+                del _queued_jobs[held.generation_id]
                 _release(held.generation_id)
                 metrics.QUEUE_PENDING.set(pending_count())
         raise
@@ -341,13 +341,11 @@ async def _finish_job(lane: _Lane, job: GenerationJob, gate: _ExclusiveGate | No
     # That task must release its own gate, without releasing a newly reused ID.
     if _running_generation_tasks.get(job.generation_id) is task:
         _running_generation_tasks.pop(job.generation_id)
-        _queued_generation_ids.discard(job.generation_id)
         _release(job.generation_id)
     if _lanes.get(lane.name) is lane:
         metrics.QUEUE_RUNNING.labels(lane.name).set(len(lane.running))
         metrics.QUEUE_PENDING.set(pending_count())
-    async with lane.changed:
-        lane.changed.notify_all()
+    await _notify_waiters(lane.changed)
 
 
 async def _force_fail_if_active(generation_id: str, error: str) -> None:
@@ -382,7 +380,7 @@ async def _force_fail_if_active(generation_id: str, error: str) -> None:
 
 def pending_count() -> int:
     """Jobs queued or running right now, across all lanes."""
-    return len(_queued_generation_ids) + len(_running_generation_tasks)
+    return len(_queued_jobs) + len(_running_generation_tasks)
 
 
 def engine_in_use(engine: str) -> int:
@@ -426,28 +424,29 @@ def enqueue_generation(
     coroutine is closed so it never warns about being un-awaited.
     """
     try:
+        if generation_id in _queued_jobs or generation_id in _running_generation_tasks:
+            raise RuntimeError(f"Generation {generation_id} is already queued or running")
         ensure_capacity(owner, max_pending)
     except (QueueFullError, RuntimeError):
         coro.close()
         raise
 
     lane_name = resolve_lane(lane)
-    _queued_generation_ids.add(generation_id)
     if owner is not None:
         _job_owner[generation_id] = owner
         _pending_by_owner[owner] = _pending_by_owner.get(owner, 0) + 1
     if engine is not None:
         _job_engine[generation_id] = engine
-    _lanes[lane_name].queue.put_nowait(
-        GenerationJob(
-            generation_id=generation_id,
-            coro=coro,
-            owner=owner,
-            lane=lane_name,
-            engine=engine,
-            exclusive=exclusive,
-        )
+    job = GenerationJob(
+        generation_id=generation_id,
+        coro=coro,
+        owner=owner,
+        lane=lane_name,
+        engine=engine,
+        exclusive=exclusive,
     )
+    _queued_jobs[generation_id] = job
+    _lanes[lane_name].queue.put_nowait(job)
     metrics.QUEUE_PENDING.set(pending_count())
     logger.info("Generation queued", extra={"event": "generation.queued", "job_id": generation_id})
 
@@ -467,6 +466,11 @@ def _release(generation_id: str) -> None:
         _pending_by_owner.pop(owner, None)
 
 
+async def _notify_waiters(condition: asyncio.Condition) -> None:
+    async with condition:
+        condition.notify_all()
+
+
 def cancel_generation(generation_id: str) -> Literal["queued", "running"] | None:
     """Cancel a queued or running generation if it is still active."""
     running_task = _running_generation_tasks.get(generation_id)
@@ -474,10 +478,13 @@ def cancel_generation(generation_id: str) -> Literal["queued", "running"] | None
         running_task.cancel()
         return "running"
 
-    if generation_id in _queued_generation_ids:
-        _queued_generation_ids.discard(generation_id)
-        _cancelled_generation_ids.add(generation_id)
+    job = _queued_jobs.pop(generation_id, None)
+    if job is not None:
+        job.cancelled = True
+        job.coro.close()
         _release(generation_id)
+        if job.waiting_on is not None:
+            create_background_task(_notify_waiters(job.waiting_on))
         metrics.QUEUE_PENDING.set(pending_count())
         return "queued"
 
@@ -519,9 +526,10 @@ async def shutdown(drain_timeout_s: float) -> bool:
     for lane in _lanes.values():
         while not lane.queue.empty():
             job = lane.queue.get_nowait()
-            job.coro.close()
-            _queued_generation_ids.discard(job.generation_id)
-            _release(job.generation_id)
+            if not job.cancelled:
+                job.coro.close()
+                del _queued_jobs[job.generation_id]
+                _release(job.generation_id)
             lane.queue.task_done()
     return drained
 
@@ -541,7 +549,7 @@ def init_queue(
     engine to how many of its jobs may run at once within a lane.
     """
     global _lanes, _gate, _generation_worker_task, _max_depth, _engine_limits
-    global _queued_generation_ids, _running_generation_tasks, _cancelled_generation_ids
+    global _queued_jobs, _running_generation_tasks
     global _pending_by_owner, _job_owner, _job_engine, _engine_last_used
 
     # Reset fully so a forced re-init (tests, restarts) never inherits a cap.
@@ -562,9 +570,8 @@ def init_queue(
     _gate = _ExclusiveGate() if len(names) > 1 else None
     for name in names:
         metrics.QUEUE_RUNNING.labels(name).set(0)
-    _queued_generation_ids = set()
+    _queued_jobs = {}
     _running_generation_tasks = {}
-    _cancelled_generation_ids = set()
     _pending_by_owner = {}
     _job_owner = {}
     _job_engine = {}
